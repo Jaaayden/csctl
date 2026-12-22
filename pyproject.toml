@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "csctl"
+version = "0.1.0"
+description = "Cross-platform, config-driven CryoSPARC v5.1 CLI toolkit for AI agents and humans."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cryosparc-tools~=5.1.0",
+]
+
+[project.scripts]
+csctl = "csctl.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/csctl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,84 @@
+# csctl configuration template
+# Copy to ~/.config/csctl/config.toml (or set CSCTL_CONFIG=/path/to/config.toml)
+# Keep permissions restrictive on POSIX: chmod 0700 ~/.config/csctl && chmod 0600 ~/.config/csctl/config.toml
+
+[instance]
+# CryoSPARC web/API base URL (e.g. "http://cryosparc.example.local:39000")
+base_url = "http://localhost:39000"
+# Leave email/password/license empty to reuse cached auth from ~/.config/cryosparc-tools/
+email = ""
+password = ""
+license = ""
+timeout = 15
+
+[scheduler]
+# Lanes that must never be selected or queued to
+disabled_lanes = []
+# Fallback lane name when path matching is ambiguous (optional)
+default_lane = ""
+
+# Define one or more compute lanes (nodes). Duplicate [[lanes]] blocks as needed.
+[[lanes]]
+name = "default"
+# SSH target (user@host or SSH config alias); leave empty if SSH is not configured
+ssh_host = ""
+# Optional remote Python containing numpy/scipy/matplotlib/PIL (auto-detected if empty)
+remote_python = ""
+# Data path prefixes stored locally on this node (highest routing priority)
+local_paths = []
+# Shared network storage path prefixes mounted on this node
+shared_paths = []
+# Higher value wins when multiple nodes share the same network path
+shared_priority = 0
+# Default GPU allocation counts
+gpus_idle = 1
+gpus_busy = 1
+max_gpus = 1
+# Default RBMC in-memory cache (GiB)
+mem_cache_gb = 64.0
+
+# Microscope presets (add or rename presets freely)
+[microscopes.default]
+extensions = [".tif", ".tiff"]
+gain_extensions = [".mrc", ".gain"]
+exclude_patterns = ["*_gain.*", "*gain_ref*"]
+psize_A = 1.0
+accel_kv = 300.0
+cs_mm = 2.7
+total_dose_e_per_A2 = 50.0
+
+[defaults]
+# Minimal neutral defaults; optional per-stage overrides (see DefaultsConfig in src/csctl/config.py)
+# and custom [class2d_presets.<name>] tables can be added in your local config.toml.
+output_f16 = false
+compute_use_ssd = true
+box_size_pix = 256
+
+[gpu_sharing]
+# Optional: when free GPUs < parallel batches, pack eligible jobs onto clean free GPUs.
+enabled = false
+prefer_free_gpus_first = true
+max_jobs_per_gpu = 2
+max_box_pix = 0
+allowed_job_types = ["homo_abinit", "hetero_refine"]
+
+[notify]
+# provider: "bark" | "webhook" | "none"
+provider = "none"
+# Bark server URL including personal device key (keep secret, never commit)
+bark_url = ""
+bark_group = "CryoSPARC"
+# Generic JSON webhook URL (POST {"title", "body", "group"})
+webhook_url = ""
+# Optional HTTP headers for webhook (e.g. Authorization)
+webhook_headers = {}
+
+[watch]
+poll_interval_sec = 60
+stall_minutes = 60
+copy_stall_minutes = 10
+max_net_errors = 5
+heartbeat_sec = 0
+bark_on_intermediate_complete = true
+bark_on_fail = false
+bark_on_disconnect = false

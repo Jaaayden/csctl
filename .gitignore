@@ -1,0 +1,18 @@
+# Python / build artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Local secrets & runtime state
+config.toml
+state/
+tmp/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.npz
