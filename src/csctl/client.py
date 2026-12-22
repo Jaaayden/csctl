@@ -5,7 +5,7 @@ from __future__ import annotations
 import shlex
 import subprocess
 import time
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 from cryosparc.tools import CryoSPARC
 
@@ -105,14 +105,43 @@ def scp_from(
     return subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
 
 
-def resolve_remote_python(lane: LaneConfig) -> str:
-    """Return configured remote Python or probe standard CryoSPARC/system Pythons on the lane host."""
+def resolve_lane_target(cs: Any, lane_name: str, *, fallback: str | None = None) -> str:
+    """Resolve CryoSPARC target name for a lane via cs.get_targets(), with fallback."""
+    get_targets = getattr(cs, "get_targets", None)
+    if callable(get_targets):
+        try:
+            targets = list(get_targets(lane=lane_name))
+            if targets:
+                t = targets[0]
+                name = getattr(t, "name", None) or getattr(t, "hostname", None)
+                if name:
+                    return str(name)
+        except Exception:
+            pass
+    return fallback or lane_name
+
+
+def resolve_remote_python(lane: LaneConfig, *, worker_bin_path: str | None = None) -> str:
+    """Return configured remote Python or probe CryoSPARC/system Pythons on the lane host."""
     if lane.remote_python:
         return lane.remote_python
     if not lane.ssh_host:
         return "python3"
+    seed_cands: list[str] = []
+    if worker_bin_path:
+        # e.g. /path/to/cryosparc_worker/bin/cryosparcw -> /path/to/cryosparc_worker
+        parts = worker_bin_path.rstrip("/").rsplit("/", 2)
+        if len(parts) == 3 and parts[1] == "bin":
+            root = parts[0]
+            seed_cands.extend(
+                [
+                    f"{root}/.pixi/envs/worker/bin/python",
+                    f"{root}/deps/anaconda/envs/cryosparc_worker_env/bin/python",
+                ]
+            )
+    seed_str = " ".join(shlex.quote(p) for p in seed_cands)
     probe_cmd = (
-        'cands=""; '
+        f'cands="{seed_str}"; '
         'for binname in cryosparcw cryosparcm; do '
         '  b="$(command -v "$binname" 2>/dev/null || true)"; '
         '  if [ -n "$b" ]; then '

@@ -31,6 +31,7 @@ class LaneStatus:
     clean_free_indices: list[int] = field(default_factory=list)
     mem_total_gb: int | None = None
     mem_avail_gb: int | None = None
+    source: str = "ssh"
 
     @property
     def total_gpus(self) -> int:
@@ -279,29 +280,104 @@ def recommend_lane(
     }
 
 
-def _fetch_active_cs_jobs(cfg: CsctlConfig) -> list[dict[str, Any]]:
+def _fetch_active_cs_jobs_with_client(cs: Any) -> list[dict[str, Any]]:
+    """Fetch active jobs across all projects using a single batched jobs.find() call."""
     active: list[dict[str, Any]] = []
     try:
-        cs = connect_cryosparc(cfg.instance, timeout=min(cfg.instance.timeout, 10))
-        for proj in cs.find_projects():
-            try:
-                for j in proj.find_jobs():
-                    if j.status in ("queued", "launched", "started", "running", "waiting"):
-                        m = j.model
-                        active.append(
-                            {
-                                "project": proj.uid,
-                                "job": j.uid,
-                                "type": j.type,
-                                "status": j.status,
-                                "lane": getattr(m, "queued_to_lane", None),
-                            }
-                        )
-            except Exception:
-                continue
+        puids = [p.uid for p in cs.find_projects()]
+        if not puids:
+            return []
+        jobs = cs.api.jobs.find(
+            project_uid=puids,
+            status=["queued", "launched", "started", "running", "waiting"],
+        )
+        for j in jobs:
+            spec = getattr(j, "spec", None)
+            res_alloc = getattr(j, "resources_allocated", None)
+            slots = getattr(res_alloc, "slots", None)
+            alloc_gpus = list(getattr(slots, "GPU", None) or [])
+            lane = getattr(j, "queued_to_lane", None) or getattr(res_alloc, "lane", None)
+            active.append(
+                {
+                    "project": getattr(j, "project_uid", None),
+                    "job": getattr(j, "uid", None),
+                    "type": getattr(spec, "type", "") or "",
+                    "status": getattr(j, "status", None),
+                    "lane": lane,
+                    "allocated_gpus": [int(g) for g in alloc_gpus],
+                }
+            )
     except Exception:
         return []
     return active
+
+
+def _fetch_active_cs_jobs(cfg: CsctlConfig) -> list[dict[str, Any]]:
+    try:
+        cs = connect_cryosparc(cfg.instance, timeout=min(cfg.instance.timeout, 10))
+        return _fetch_active_cs_jobs_with_client(cs)
+    except Exception:
+        return []
+
+
+def query_lane_gpu_via_api(
+    lane: LaneConfig,
+    nodes: list[Any],
+    active_jobs: list[dict[str, Any]],
+) -> LaneStatus:
+    """Estimate lane GPU availability from CryoSPARC API when SSH is not configured."""
+    target_node = next((n for n in nodes if getattr(n, "lane", None) == lane.name), None)
+    if target_node is None:
+        return LaneStatus(
+            name=lane.name,
+            ssh_host="",
+            ok=False,
+            error="lane not found in CryoSPARC nodes",
+            source="cryosparc_api",
+        )
+    cfg_obj = getattr(target_node, "config", None)
+    cfg_gpus = list(getattr(cfg_obj, "gpus", None) or [])
+    res_slots = getattr(cfg_obj, "resource_slots", None)
+    slot_gpus = list(getattr(res_slots, "GPU", None) or [])
+
+    total_mem_by_idx: dict[int, int] = {}
+    gpu_indices: list[int] = []
+    if cfg_gpus:
+        for g in cfg_gpus:
+            gid = int(getattr(g, "id", 0))
+            mem_bytes = int(getattr(g, "mem", 0) or 0)
+            gpu_indices.append(gid)
+            total_mem_by_idx[gid] = mem_bytes // (1024 * 1024)
+    elif slot_gpus:
+        gpu_indices = [int(g) for g in slot_gpus]
+
+    busy_indices: set[int] = set()
+    for j in active_jobs:
+        if j.get("lane") == lane.name and j.get("status") in ("launched", "started", "running"):
+            for g in j.get("allocated_gpus") or []:
+                busy_indices.add(int(g))
+
+    gpus = [
+        GpuInfo(
+            index=idx,
+            uuid=f"api-gpu-{idx}",
+            util_pct=0,
+            mem_used_mb=0,
+            mem_total_mb=total_mem_by_idx.get(idx, 0),
+            power_w=0.0,
+            clean_free=idx not in busy_indices,
+        )
+        for idx in sorted(set(gpu_indices))
+    ]
+    free_idx = [g.index for g in gpus if g.clean_free]
+    return LaneStatus(
+        name=lane.name,
+        ssh_host="",
+        ok=True,
+        gpus=gpus,
+        clean_free_indices=free_idx,
+        source="cryosparc_api",
+    )
 
 
 def inspect_cluster(
@@ -311,23 +387,45 @@ def inspect_cluster(
     max_fast: bool = False,
     include_jobs: bool = True,
 ) -> dict[str, Any]:
-    """Query enabled lanes in parallel and return cluster status + recommendation."""
+    """Query enabled lanes via SSH (or CryoSPARC API fallback) and recommend allocation."""
     lanes = cfg.enabled_lanes()
+    ssh_lanes = [l for l in lanes if l.ssh_host]
+    api_lanes = [l for l in lanes if not l.ssh_host]
     statuses: dict[str, LaneStatus] = {}
-    if lanes:
-        with ThreadPoolExecutor(max_workers=max(1, len(lanes))) as ex:
-            results = list(ex.map(query_lane_gpu, lanes))
+    if ssh_lanes:
+        with ThreadPoolExecutor(max_workers=max(1, len(ssh_lanes))) as ex:
+            results = list(ex.map(query_lane_gpu, ssh_lanes))
         for st in results:
             statuses[st.name] = st
 
+    active_jobs: list[dict[str, Any]] = []
+    if api_lanes or include_jobs:
+        try:
+            cs = connect_cryosparc(cfg.instance, timeout=min(cfg.instance.timeout, 15))
+            active_jobs = _fetch_active_cs_jobs_with_client(cs)
+            if api_lanes:
+                nodes = list(cs.api.resources.find_nodes())
+                for lane in api_lanes:
+                    statuses[lane.name] = query_lane_gpu_via_api(lane, nodes, active_jobs)
+        except Exception as exc:
+            for lane in api_lanes:
+                statuses[lane.name] = LaneStatus(
+                    name=lane.name,
+                    ssh_host="",
+                    ok=False,
+                    error=str(exc),
+                    source="cryosparc_api",
+                )
+
     rec = recommend_lane(cfg, statuses, data_path=data_path, max_fast=max_fast)
-    active_jobs = _fetch_active_cs_jobs(cfg) if include_jobs else []
+    if not include_jobs:
+        active_jobs = []
 
     return {
         "data_path": data_path,
         "max_fast": max_fast,
         "disabled_lanes": list(cfg.scheduler.disabled_lanes),
-        "lanes": [asdict(statuses[l.name]) for l in lanes],
+        "lanes": [asdict(statuses[l.name]) for l in lanes if l.name in statuses],
         "active_jobs": active_jobs,
         "recommendation": rec,
     }
@@ -337,7 +435,8 @@ def format_cluster_text(info: dict[str, Any]) -> str:
     lines: list[str] = []
     for l in info["lanes"]:
         if not l["ok"]:
-            lines.append(f"- {l['name']} ({l['ssh_host']}): ERROR {l['error']}")
+            src = f" [{l.get('source')}]" if l.get("source") == "cryosparc_api" else ""
+            lines.append(f"- {l['name']} ({l['ssh_host'] or 'api'}){src}: ERROR {l['error']}")
             continue
         free_list = l["clean_free_indices"]
         tot = len(l["gpus"])
@@ -347,8 +446,9 @@ def format_cluster_text(info: dict[str, Any]) -> str:
             else ""
         )
         busy_cnt = tot - len(free_list)
+        src_tag = " [api-only]" if l.get("source") == "cryosparc_api" else ""
         lines.append(
-            f"- {l['name']}: {len(free_list)}/{tot} free {free_list} (busy={busy_cnt}) {mem_s}".rstrip()
+            f"- {l['name']}: {len(free_list)}/{tot} free {free_list} (busy={busy_cnt}) {mem_s}{src_tag}".rstrip()
         )
     rec = info["recommendation"]
     lines.append(

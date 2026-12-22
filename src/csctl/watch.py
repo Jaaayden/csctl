@@ -14,6 +14,7 @@ from typing import Any
 from csctl.awake import keep_awake
 from csctl.client import connect_cryosparc, pick_ssh_lane, ssh_run
 from csctl.config import CsctlConfig, MicroscopePreset
+from csctl.i18n import resolve_lang, t
 from csctl.notify import send_notification
 from csctl.state import ProjectStateStore
 
@@ -218,11 +219,13 @@ def run_watch(
     bark_on_disconnect: bool | None = None,
     no_awake: bool = False,
     status_md_path: Path | None = None,
+    lang: str | None = None,
 ) -> int:
     """Watch CryoSPARC jobs with 0-token polling, stall detection, and idempotent notifications."""
     project_uid = project_uid.upper()
     watched = [j.upper() for j in job_uids]
     manual = {j.upper() for j in (manual_jobs or set())}
+    eff_lang = resolve_lang(lang, cfg.ui.lang)
     interval = max(5, int(poll_interval if poll_interval is not None else cfg.watch.poll_interval_sec))
     stall_sec = max(60, int((stall_minutes if stall_minutes is not None else cfg.watch.stall_minutes) * 60))
     hb_sec = int(heartbeat_sec if heartbeat_sec is not None else cfg.watch.heartbeat_sec)
@@ -286,8 +289,8 @@ def run_watch(
                         if do_bark_disc:
                             send_notification(
                                 cfg.notify,
-                                f"{title_prefix} 监控失联告警",
-                                f"连续 {consec_errors} 次无法连接 CryoSPARC: {str(exc)[:180]}",
+                                t(eff_lang, "watch_unreachable_title", prefix=title_prefix),
+                                t(eff_lang, "watch_unreachable_body", errors=consec_errors, err=str(exc)[:180]),
                             )
                         _output_result(
                             {
@@ -311,8 +314,14 @@ def run_watch(
                         if do_bark_fail and not store.is_notified(juid, st):
                             send_notification(
                                 cfg.notify,
-                                f"{title_prefix} {juid} {st}",
-                                f"{info['type']} 状态异常 ({st}): {info.get('last_msg', '')[:160]}",
+                                t(eff_lang, "watch_failed_title", prefix=title_prefix, job=juid, status=st),
+                                t(
+                                    eff_lang,
+                                    "watch_failed_body",
+                                    job_type=info["type"],
+                                    status=st,
+                                    msg=info.get("last_msg", "")[:160],
+                                ),
                             )
                             store.mark_notified(juid, st, info["type"])
                         store.save()
@@ -342,12 +351,21 @@ def run_watch(
                         if not store.is_notified(juid, "completed"):
                             nxt = next((x["job"] + " " + x["type"] for x in infos[idx + 1 :] if x["status"] != "completed"), "")
                             outs_s = ", ".join(f"{k}={v}" for k, v in info.get("outputs", {}).items() if v)
-                            body = f"{info['type']} 已完成（耗时 {format_duration(info.get('duration_s'))}）"
+                            body = t(
+                                eff_lang,
+                                "watch_done_body",
+                                job_type=info["type"],
+                                duration=format_duration(info.get("duration_s")),
+                            )
                             if outs_s:
-                                body += f" | 输出: {outs_s}"
+                                body += t(eff_lang, "watch_done_outputs", outputs=outs_s)
                             if nxt:
-                                body += f" | 下步: {nxt}"
-                            send_notification(cfg.notify, f"{title_prefix} {juid} 完成", body)
+                                body += t(eff_lang, "watch_done_next", next_job=nxt)
+                            send_notification(
+                                cfg.notify,
+                                t(eff_lang, "watch_done_title", prefix=title_prefix, job=juid),
+                                body,
+                            )
                             store.mark_notified(juid, "completed", info["type"])
 
                     # Detect waiting interactive job
@@ -356,8 +374,8 @@ def run_watch(
                         if is_manual and not store.is_notified(juid, "waiting"):
                             send_notification(
                                 cfg.notify,
-                                f"{title_prefix} {juid} 待人工操作",
-                                f"{info['type']} 已进入 waiting 状态，请在 CryoSPARC 界面确认/操作。",
+                                t(eff_lang, "watch_manual_title", prefix=title_prefix, job=juid),
+                                t(eff_lang, "watch_manual_body", job_type=info["type"]),
                             )
                             store.mark_notified(juid, "waiting", "manual")
                         store.save()
@@ -433,8 +451,8 @@ def run_watch(
                             names = ", ".join(f"{i['job']}({format_duration(i.get('duration_s'))})" for i in infos)
                             send_notification(
                                 cfg.notify,
-                                f"{title_prefix} 阶段全部完成 ({len(infos)} jobs)",
-                                f"已完成: {names}",
+                                t(eff_lang, "watch_all_done_title", prefix=title_prefix, count=len(infos)),
+                                t(eff_lang, "watch_all_done_body", names=names),
                             )
                             store.mark_notified(last_j["job"], "completed", "batch_done")
                             store.save()
@@ -459,11 +477,22 @@ def run_watch(
 
                 # Optional periodic Bark heartbeat for very long jobs (0 tokens)
                 if hb_sec > 0 and (now_wall - last_hb >= hb_sec):
-                    hb_body = (
-                        f"进度 {done_cnt}/{len(infos)} | 当前 {focus['job']} {focus['type']} ({focus['status']})"
-                        f"{prog_str}{eta_str}"
+                    hb_body = t(
+                        eff_lang,
+                        "watch_hb_body",
+                        done=done_cnt,
+                        total=len(infos),
+                        job=focus["job"],
+                        job_type=focus["type"],
+                        status=focus["status"],
+                        prog=prog_str,
+                        eta=eta_str,
                     )
-                    send_notification(cfg.notify, f"{title_prefix} 进度心跳", hb_body)
+                    send_notification(
+                        cfg.notify,
+                        t(eff_lang, "watch_hb_title", prefix=title_prefix),
+                        hb_body,
+                    )
                     last_hb = now_wall
 
                 # Optional bounded max wait (useful for Codex)
@@ -605,12 +634,14 @@ def run_watch_copy(
     bark_done: bool = True,
     bark_on_stall: bool = True,
     no_awake: bool = False,
+    lang: str | None = None,
 ) -> int:
     """Watch a remote directory until movie copy finishes or stalls (NFS clock-skew immune)."""
     preset: MicroscopePreset = cfg.get_microscope(microscope)
     lane = pick_ssh_lane(cfg.enabled_lanes() or cfg.lanes, data_path=target_dir, preferred=ssh_lane)
     stall_sec = max(60, int((stall_minutes if stall_minutes is not None else cfg.watch.copy_stall_minutes) * 60))
     interval = max(10, int(poll_interval))
+    eff_lang = resolve_lang(lang, cfg.ui.lang)
 
     stop_requested = False
 
@@ -647,8 +678,14 @@ def run_watch_copy(
                         if bark_on_stall:
                             send_notification(
                                 cfg.notify,
-                                f"拷数据监控失联: {Path(target_dir).name}",
-                                f"连续 {consec_errors} 次无法访问 {lane.ssh_host}: {str(exc)[:160]}",
+                                t(eff_lang, "copy_unreachable_title", name=Path(target_dir).name),
+                                t(
+                                    eff_lang,
+                                    "copy_unreachable_body",
+                                    host=lane.ssh_host,
+                                    errors=consec_errors,
+                                    err=str(exc)[:160],
+                                ),
                             )
                         _output_result({"reason": "unreachable", "dir": target_dir, "error": str(exc)[:300]})
                         return 4
@@ -687,8 +724,15 @@ def run_watch_copy(
                     if bark_done:
                         send_notification(
                             cfg.notify,
-                            f"数据拷贝完成: {Path(target_dir).name}",
-                            f"已检测到 {snap.count}/{expected} 个 movie 文件（{gb:.1f} GiB），稳定 {int(unchanged)}s。",
+                            t(eff_lang, "copy_done_title", name=Path(target_dir).name),
+                            t(
+                                eff_lang,
+                                "copy_done_body",
+                                count=snap.count,
+                                expected=expected,
+                                gb=gb,
+                                stable=int(unchanged),
+                            ),
                         )
                     _output_result(
                         {
@@ -706,8 +750,15 @@ def run_watch_copy(
                     if bark_on_stall:
                         send_notification(
                             cfg.notify,
-                            f"数据拷贝疑似断传: {Path(target_dir).name}",
-                            f"停留在 {snap.count}/{expected}（{gb:.1f} GiB），已连续 {int(unchanged // 60)} 分钟无变化，未启动后续任务。",
+                            t(eff_lang, "copy_stalled_title", name=Path(target_dir).name),
+                            t(
+                                eff_lang,
+                                "copy_stalled_body",
+                                count=snap.count,
+                                expected=expected,
+                                gb=gb,
+                                minutes=int(unchanged // 60),
+                            ),
                         )
                     _output_result(
                         {

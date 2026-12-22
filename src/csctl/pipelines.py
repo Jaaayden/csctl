@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
+import os
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from csctl.client import connect_cryosparc, pick_ssh_lane, ssh_run, with_retry
+from csctl.client import connect_cryosparc, pick_ssh_lane, resolve_lane_target, ssh_run, with_retry
 from csctl.config import ConfigError, CsctlConfig, MicroscopePreset
 
 
@@ -32,6 +35,7 @@ class JobSpec:
     interactive: bool = False
     lane: str | None = None
     target_gpus: list[int] | None = None
+    oversubscribe_gpus: bool = False
 
 
 def parse_ref(spec: str) -> ConnRef:
@@ -151,6 +155,97 @@ print(json.dumps({{
     return data
 
 
+def _detect_movie_paths_api(
+    cs: Any,
+    data_dir: str,
+    preset: MicroscopePreset,
+    *,
+    max_depth: int = 3,
+    max_dirs: int = 500,
+) -> dict[str, Any]:
+    """Derive movie glob and unique gainref via CryoSPARC instance.browse_files (no SSH)."""
+    root = data_dir.rstrip("/")
+    exts = tuple(e.lower() for e in preset.extensions)
+    gain_exts = tuple(e.lower() for e in preset.gain_extensions)
+    excludes = [p.lower() for p in preset.exclude_patterns]
+
+    movie_dirs: dict[int, list[tuple[list[str], str, str]]] = {}
+    gain_candidates: list[str] = []
+    queue: deque[tuple[str, list[str]]] = deque([(root, [])])
+    visited = 0
+
+    while queue and visited < max_dirs:
+        cur, rel_parts = queue.popleft()
+        visited += 1
+        resp = cs.api.instance.browse_files(abs_path_glob=f"{cur}/*")
+        entries = getattr(resp, "files", None) or []
+        for entry in entries:
+            fn = getattr(entry, "file_name", "") or ""
+            fp = getattr(entry, "path_abs", "") or os.path.join(cur, fn)
+            etype = getattr(entry, "type", "")
+            if etype == "dir":
+                if len(rel_parts) < max_depth:
+                    queue.append((fp.rstrip("/"), rel_parts + [fn]))
+                continue
+            low = fn.lower()
+            is_gain_name = any(fnmatch.fnmatch(low, p) for p in excludes) or "gain" in low
+            if gain_exts and low.endswith(gain_exts) and not low.endswith(("_fractions.tiff", "_fractions.tif")):
+                if low.endswith((".gain", ".mrc")) or is_gain_name:
+                    gain_candidates.append(fp)
+                    continue
+            if exts and low.endswith(exts) and not any(fnmatch.fnmatch(low, p) for p in excludes):
+                movie_dirs.setdefault(len(rel_parts), []).append((rel_parts, fn, fp))
+
+    if not movie_dirs:
+        raise RuntimeError(f"No movies matching {list(exts)} found under {root} via CryoSPARC browse_files.")
+
+    best_depth = max(movie_dirs.keys(), key=lambda d: len(movie_dirs[d]))
+    items = movie_dirs[best_depth]
+    names = [fn for _, fn, _ in items]
+    if any(n.lower().endswith("_fractions.tiff") for n in names):
+        leaf_pat = "*_fractions.tiff"
+    elif any(n.lower().endswith("_fractions.tif") for n in names):
+        leaf_pat = "*_fractions.tif"
+    else:
+        ext_counts: dict[str, int] = {}
+        for n in names:
+            ext = os.path.splitext(n)[1]
+            ext_counts[ext] = ext_counts.get(ext, 0) + 1
+        best_ext = max(ext_counts.keys(), key=lambda e: ext_counts[e])
+        leaf_pat = f"*{best_ext}"
+
+    if best_depth == 0:
+        blob_glob = os.path.join(root, leaf_pat)
+    else:
+        wildcard_segs = []
+        for i in range(best_depth):
+            uniq = sorted({p[i] for p, _, _ in items})
+            if len(uniq) == 1:
+                wildcard_segs.append(uniq[0])
+            elif all(u.startswith("GridSquare") for u in uniq):
+                wildcard_segs.append("GridSquare*")
+            else:
+                wildcard_segs.append("*")
+        blob_glob = os.path.join(root, *wildcard_segs, leaf_pat)
+
+    matched_files = [fp for _, _, fp in items]
+    gain_leaks = [
+        m for m in matched_files if any(fnmatch.fnmatch(os.path.basename(m).lower(), p) for p in excludes)
+    ]
+    preferred_gains = (
+        [g for g in gain_candidates if os.path.splitext(g)[1].lower() == gain_exts[0]] if gain_exts else []
+    )
+    chosen_pool = sorted(set(preferred_gains if preferred_gains else gain_candidates))
+    return {
+        "blob_paths": blob_glob,
+        "matched_count": len(matched_files),
+        "gain_leaks": len(gain_leaks),
+        "gain_candidates": chosen_pool,
+        "all_gain_candidates": sorted(set(gain_candidates)),
+        "source": "cryosparc_api",
+    }
+
+
 def _execute_specs(
     cfg: CsctlConfig,
     project_uid: str,
@@ -221,9 +316,13 @@ def _execute_specs(
 
         with_retry(lambda job=job: job.refresh())
         actual_params = job.model.spec.params.model_dump()
-        for pk, pv in s.params.items():
-            if actual_params.get(pk) != pv:
-                with_retry(lambda job=job, pk=pk, pv=pv: job.set_param(pk, pv))
+        diff = {pk: pv for pk, pv in s.params.items() if actual_params.get(pk) != pv}
+        if diff:
+            if callable(getattr(job, "set_params", None)):
+                with_retry(lambda job=job, d=diff: job.set_params(d))
+            else:
+                for pk, pv in diff.items():
+                    with_retry(lambda job=job, pk=pk, pv=pv: job.set_param(pk, pv))
         with_retry(lambda job=job: job.refresh())
 
         build_errors = list(getattr(job.model, "build_errors", None) or [])
@@ -234,10 +333,11 @@ def _execute_specs(
             with_retry(lambda job=job: job.queue())
         elif s.target_gpus and s.lane:
             lane_cfg = cfg.get_lane(s.lane)
-            host_ip = lane_cfg.ssh_host.split("@")[-1] if (lane_cfg and lane_cfg.ssh_host) else s.lane
+            fallback_host = lane_cfg.ssh_host.split("@")[-1] if (lane_cfg and lane_cfg.ssh_host) else s.lane
+            target_name = resolve_lane_target(cs, s.lane, fallback=fallback_host)
             with_retry(
-                lambda job=job, h=host_ip, g=s.target_gpus: job.queue(
-                    target=h, gpus=g, oversubscribe_gpus=False
+                lambda job=job, h=target_name, g=s.target_gpus, ov=s.oversubscribe_gpus: job.queue(
+                    target=h, gpus=g, oversubscribe_gpus=ov
                 )
             )
         elif s.lane:
@@ -507,8 +607,12 @@ def submit_preproc(
     preset = cfg.get_microscope(microscope)
     detected_meta: dict[str, Any] = {}
     if not blob_paths or not gainref_path:
-        ssh_lane = pick_ssh_lane(cfg.enabled_lanes() or cfg.lanes, data_path=data_dir, preferred=lane)
-        det = _detect_movie_paths_remote(ssh_lane.ssh_host, data_dir, preset)
+        try:
+            ssh_lane = pick_ssh_lane(cfg.enabled_lanes() or cfg.lanes, data_path=data_dir, preferred=lane)
+            det = _detect_movie_paths_remote(ssh_lane.ssh_host, data_dir, preset)
+        except RuntimeError:
+            cs = connect_cryosparc(cfg.instance, timeout=max(cfg.instance.timeout, 30))
+            det = _detect_movie_paths_api(cs, data_dir, preset)
         detected_meta = det
         if not blob_paths:
             blob_paths = det["blob_paths"]
@@ -1366,3 +1470,88 @@ def build_local_specs(
         )
     )
     return specs
+
+
+def parse_kv(spec: str) -> tuple[str, str]:
+    """Split a key=value string on the first '='."""
+    if "=" not in spec:
+        raise ValueError(f"Expected KEY=VALUE format, got {spec!r}")
+    k, v = spec.split("=", 1)
+    k = k.strip()
+    if not k:
+        raise ValueError(f"Empty key in {spec!r}")
+    return k, v.strip()
+
+
+def parse_param_value(raw: str) -> Any:
+    """Parse booleans, null, numbers, and JSON lists/dicts; fallback to plain string."""
+    s = raw.strip()
+    low = s.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("null", "none"):
+        return None
+    if s and (s[0] in "[-0123456789{\"" or s == "0"):
+        try:
+            return json.loads(s)
+        except json.JSONDecodeError:
+            pass
+    return s
+
+
+def build_generic_job_specs(
+    cfg: CsctlConfig,
+    *,
+    job_type: str,
+    inputs: list[str] | tuple[str, ...] = (),
+    slots: list[str] | tuple[str, ...] = (),
+    params: list[str] | tuple[str, ...] = (),
+    lane: str | None = None,
+    target_gpus: list[int] | None = None,
+    oversubscribe_gpus: bool = False,
+    interactive: bool = False,
+    title: str = "",
+) -> list[JobSpec]:
+    """Build a single JobSpec for any registered CryoSPARC job type."""
+    _check_lane_allowed(cfg, lane)
+    conns: dict[str, ConnValue] = {}
+    for item in inputs:
+        slot_name, ref_str = parse_kv(item)
+        refs = parse_refs(ref_str)
+        if slot_name in conns:
+            existing = conns[slot_name]
+            merged = list(existing) if isinstance(existing, list) else [existing]
+            merged.extend(refs)
+            conns[slot_name] = merged
+        else:
+            conns[slot_name] = refs[0] if len(refs) == 1 else refs
+
+    slots_override: dict[str, list[tuple[str, str]]] = {}
+    for item in slots:
+        slot_name, map_str = parse_kv(item)
+        if ":" not in map_str:
+            raise ValueError(f"Expected SLOT=IN_RESULT:OUT_RESULT, got {item!r}")
+        in_res, out_res = map_str.split(":", 1)
+        slots_override.setdefault(slot_name, []).append((in_res.strip(), out_res.strip()))
+
+    parsed_params: dict[str, Any] = {}
+    for item in params:
+        pk, pv = parse_kv(item)
+        parsed_params[pk] = parse_param_value(pv)
+
+    return [
+        JobSpec(
+            alias="job",
+            jtype=job_type,
+            connections=conns,
+            slots_override=slots_override,
+            params=parsed_params,
+            title=title or job_type,
+            interactive=interactive,
+            lane=lane,
+            target_gpus=target_gpus,
+            oversubscribe_gpus=oversubscribe_gpus,
+        )
+    ]

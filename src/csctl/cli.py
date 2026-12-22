@@ -12,13 +12,43 @@ from csctl import __version__
 from csctl.client import connect_cryosparc, resolve_remote_python, ssh_run
 from csctl.config import ConfigError, init_config, load_config, mask_secret, mask_url
 from csctl.evaluate import compare_nu, eval_abinit, format_nu_comparison
-from csctl.gpu import format_cluster_text, inspect_cluster, query_lane_gpu
+from csctl.gpu import format_cluster_text, inspect_cluster, query_lane_gpu, query_lane_gpu_via_api
 from csctl.interactive import curate_apply, curate_summary, inspect_apply, inspect_summary
+from csctl.jobs import (
+    clear_intermediate,
+    create_project,
+    create_workspace,
+    format_blueprints_text,
+    format_job_info_text,
+    format_job_logs_text,
+    format_job_spec_text,
+    format_job_types_text,
+    format_projects_text,
+    format_workflows_text,
+    format_workspaces_text,
+    job_apply_blueprint,
+    job_clear,
+    job_clone,
+    job_clone_chain,
+    job_info,
+    job_kill,
+    job_logs,
+    job_queue,
+    job_restart,
+    job_set_final,
+    job_type_spec,
+    list_blueprints,
+    list_job_types,
+    list_projects,
+    list_workflows,
+    list_workspaces,
+)
 from csctl.notify import send_notification
 from csctl.pipelines import (
     _execute_specs,
     build_class2d_specs,
     build_exp_split_specs,
+    build_generic_job_specs,
     build_global_ctf_specs,
     build_local_specs,
     build_nu_specs,
@@ -46,12 +76,25 @@ def _cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_login(args: argparse.Namespace) -> int:
+    from cryosparc import cli as cs_cli
+
+    url = args.url
+    if not url:
+        cfg = load_config(args.config, allow_missing=True)
+        url = cfg.instance.base_url if cfg.source_path else None
+    ns = argparse.Namespace(url=url, email=args.email, password=None, expires=args.expires)
+    cs_cli.login(ns)
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     report: dict[str, Any] = {
         "version": __version__,
         "config_path": str(cfg.source_path),
         "instance_url": cfg.instance.base_url,
+        "lang": cfg.ui.lang,
         "notify": {
             "provider": cfg.notify.provider,
             "group": cfg.notify.bark_group,
@@ -63,30 +106,76 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "lanes": [],
     }
     ok = True
+    cs_client: Any = None
+    worker_bins: dict[str, str] = {}
+    api_nodes: list[Any] = []
+    api_active: list[dict[str, Any]] = []
     try:
-        cs = connect_cryosparc(cfg.instance, timeout=min(cfg.instance.timeout, 15))
-        lanes_api = [l.name for l in cs.get_lanes()]
+        cs_client = connect_cryosparc(cfg.instance, timeout=min(cfg.instance.timeout, 15))
+        lanes_api = [l.name for l in cs_client.get_lanes()]
+        for tgt in cs_client.get_targets():
+            t_lane = getattr(tgt, "lane", None)
+            t_wbin = getattr(tgt, "worker_bin_path", None)
+            if t_lane and t_wbin and t_lane not in worker_bins:
+                worker_bins[str(t_lane)] = str(t_wbin)
         report["cryosparc_api"] = {"ok": True, "lanes": lanes_api}
     except Exception as exc:
         ok = False
         report["cryosparc_api"] = {"ok": False, "error": mask_secret(str(exc))}
 
     for lane in cfg.lanes:
+        disabled = lane.name in cfg.scheduler.disabled_lanes
+        if not lane.ssh_host:
+            if cs_client is not None:
+                if not api_nodes:
+                    try:
+                        api_nodes = list(cs_client.api.resources.find_nodes())
+                    except Exception:
+                        api_nodes = []
+                if not api_active:
+                    try:
+                        from csctl.gpu import _fetch_active_cs_jobs_with_client
+
+                        api_active = _fetch_active_cs_jobs_with_client(cs_client)
+                    except Exception:
+                        api_active = []
+                st = query_lane_gpu_via_api(lane, api_nodes, api_active)
+            else:
+                from csctl.gpu import LaneStatus
+
+                st = LaneStatus(name=lane.name, ssh_host="", ok=False, error="CryoSPARC API unavailable", source="cryosparc_api")
+            entry: dict[str, Any] = {
+                "name": lane.name,
+                "ssh_host": "",
+                "mode": "api-only",
+                "disabled": disabled,
+                "ssh_gpu_ok": st.ok,
+                "free_gpus": st.free_count if st.ok else None,
+                "total_gpus": st.total_gpus if st.ok else None,
+            }
+            if not st.ok:
+                entry["error"] = mask_secret(st.error)
+                if not disabled:
+                    ok = False
+            report["lanes"].append(entry)
+            continue
+
         st = query_lane_gpu(lane, timeout=15)
-        entry: dict[str, Any] = {
+        entry = {
             "name": lane.name,
             "ssh_host": lane.ssh_host,
-            "disabled": lane.name in cfg.scheduler.disabled_lanes,
+            "mode": "ssh+api",
+            "disabled": disabled,
             "ssh_gpu_ok": st.ok,
             "free_gpus": st.free_count if st.ok else None,
             "total_gpus": st.total_gpus if st.ok else None,
         }
         if not st.ok:
             entry["error"] = mask_secret(st.error)
-            if not entry["disabled"]:
+            if not disabled:
                 ok = False
         else:
-            rpy = resolve_remote_python(lane)
+            rpy = resolve_remote_python(lane, worker_bin_path=worker_bins.get(lane.name))
             chk = ssh_run(
                 lane.ssh_host,
                 f"'{rpy}' -c 'import numpy, scipy, matplotlib, PIL; print(\"OK\")'",
@@ -102,14 +191,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     report["ok"] = ok
     lines = [
         f"csctl {__version__} doctor | ok={ok}",
-        f"- config: {report['config_path']}",
+        f"- config: {report['config_path']} (lang={report['lang']})",
         f"- api: {'OK' if report['cryosparc_api'].get('ok') else 'FAIL'} ({report['cryosparc_api'].get('lanes') or report['cryosparc_api'].get('error')})",
         f"- notify: {report['notify']['provider']} group={report['notify']['group']} ({report['notify']['endpoint'] or 'unset'})",
         f"- microscopes: {', '.join(report['microscopes']) or 'none'}",
     ]
     for l in report["lanes"]:
         tag = " [disabled]" if l["disabled"] else ""
-        if l["ssh_gpu_ok"]:
+        if l.get("mode") == "api-only":
+            if l["ssh_gpu_ok"]:
+                lines.append(f"- lane {l['name']}{tag}: {l['free_gpus']}/{l['total_gpus']} free | mode=api-only")
+            else:
+                lines.append(f"- lane {l['name']}{tag}: API-ONLY FAIL ({l.get('error','')})")
+        elif l["ssh_gpu_ok"]:
             py_s = "py=OK" if l.get("remote_python_ok") else f"py=FAIL({l.get('remote_python_error','')})"
             lines.append(f"- lane {l['name']}{tag}: {l['free_gpus']}/{l['total_gpus']} free | {py_s}")
         else:
@@ -172,6 +266,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         bark_on_disconnect=True if args.bark_on_disconnect else None,
         no_awake=args.no_awake,
         status_md_path=Path(args.status_md) if args.status_md else None,
+        lang=args.lang,
     )
 
 
@@ -191,6 +286,7 @@ def _cmd_watch_copy(args: argparse.Namespace) -> int:
         bark_done=not args.no_bark_done,
         bark_on_stall=not args.no_bark_stall,
         no_awake=args.no_awake,
+        lang=args.lang,
     )
 
 
@@ -327,6 +423,21 @@ def _cmd_submit(args: argparse.Namespace) -> int:
             init_res=args.init_res, skip_voltools=args.skip_voltools,
         )
         res = _execute_specs(cfg, args.project, args.workspace, specs, dry_run=args.dry_run)
+    elif sub == "job":
+        gpu_list = [int(x.strip()) for x in args.gpus.split(",") if x.strip()] if args.gpus else None
+        specs = build_generic_job_specs(
+            cfg,
+            job_type=args.type,
+            inputs=args.inputs or (),
+            slots=args.slots or (),
+            params=args.params or (),
+            lane=args.lane,
+            target_gpus=gpu_list,
+            oversubscribe_gpus=args.oversubscribe,
+            interactive=args.interactive,
+            title=args.title or "",
+        )
+        res = _execute_specs(cfg, args.project, args.workspace, specs, dry_run=args.dry_run)
     else:
         raise ValueError(f"Unknown submit subcommand: {sub}")
 
@@ -378,16 +489,119 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_projects(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    if args.proj_cmd == "list":
+        res = list_projects(cfg)
+        _print_out(res, args.json, format_projects_text(res))
+    else:
+        res = create_project(cfg, args.parent_path, args.title, desc=args.desc, dry_run=args.dry_run)
+        _print_out(res, True)
+    return 0
+
+
+def _cmd_workspaces(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    if args.ws_cmd == "list":
+        res = list_workspaces(cfg, args.project)
+        _print_out(res, args.json, format_workspaces_text(res))
+    else:
+        res = create_workspace(cfg, args.project, args.title, desc=args.desc, dry_run=args.dry_run)
+        _print_out(res, True)
+    return 0
+
+
+def _cmd_job(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    sub = args.job_cmd
+    if sub == "info":
+        res = job_info(cfg, args.project, args.job)
+        _print_out(res, args.json, format_job_info_text(res))
+    elif sub == "logs":
+        res = job_logs(cfg, args.project, args.job, raw=args.raw, tail=args.tail, level=args.level)
+        _print_out(res, args.json, format_job_logs_text(res))
+    elif sub == "types":
+        res = list_job_types(cfg, project_uid=args.project, category=args.category)
+        _print_out(res, args.json, format_job_types_text(res))
+    elif sub == "spec":
+        res = job_type_spec(cfg, args.job_type, project_uid=args.project)
+        _print_out(res, args.json, format_job_spec_text(res))
+    elif sub == "kill":
+        _print_out(job_kill(cfg, args.project, args.job, dry_run=args.dry_run), True)
+    elif sub == "clear":
+        _print_out(job_clear(cfg, args.project, args.job, descendants=args.descendants, dry_run=args.dry_run), True)
+    elif sub == "restart":
+        _print_out(job_restart(cfg, args.project, args.job, dry_run=args.dry_run), True)
+    elif sub == "clone":
+        _print_out(job_clone(cfg, args.project, args.job, workspace_uid=args.workspace, dry_run=args.dry_run), True)
+    elif sub == "clone-chain":
+        _print_out(
+            job_clone_chain(
+                cfg, args.project, args.start_job, args.end_job,
+                workspace_uid=args.workspace, new_workspace_title=args.new_workspace_title,
+                dry_run=args.dry_run,
+            ),
+            True,
+        )
+    elif sub == "queue":
+        gpus = [int(x.strip()) for x in args.gpus.split(",") if x.strip()] if args.gpus else None
+        _print_out(
+            job_queue(
+                cfg, args.project, args.job, lane=args.lane, gpus=gpus,
+                oversubscribe=args.oversubscribe, dry_run=args.dry_run,
+            ),
+            True,
+        )
+    elif sub == "set-final":
+        _print_out(job_set_final(cfg, args.project, args.job, final=not args.unset, dry_run=args.dry_run), True)
+    elif sub == "clear-intermediate":
+        _print_out(
+            clear_intermediate(
+                cfg, args.project, args.job, always_keep_final=not args.include_final, dry_run=args.dry_run,
+            ),
+            True,
+        )
+    elif sub == "apply-blueprint":
+        _print_out(
+            job_apply_blueprint(cfg, args.project, args.job, args.blueprint_id, dry_run=args.dry_run),
+            True,
+        )
+    else:
+        raise ValueError(f"Unknown job subcommand: {sub}")
+    return 0
+
+
+def _cmd_workflows(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    res = list_workflows(cfg)
+    _print_out(res, args.json, format_workflows_text(res))
+    return 0
+
+
+def _cmd_blueprints(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    res = list_blueprints(cfg, job_type=args.job_type)
+    _print_out(res, args.json, format_blueprints_text(res))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="csctl", description="Cross-platform CryoSPARC v5.1 CLI toolkit.")
     p.add_argument("--version", action="version", version=f"csctl {__version__}")
     p.add_argument("--config", default=None, help="Path to config.toml (default: ~/.config/csctl/config.toml)")
+    p.add_argument("--lang", choices=["en", "zh"], default=None, help="Language for notifications/output (overrides CSCTL_LANG and [ui].lang)")
     p.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s_init = sub.add_parser("init", help="Create starter config.toml")
     s_init.add_argument("--force", action="store_true", help="Overwrite existing config.toml")
     s_init.set_defaults(func=_cmd_init)
+
+    s_login = sub.add_parser("login", help="Log in to CryoSPARC and cache auth session via cryosparc-tools")
+    s_login.add_argument("--url", default=None, help="CryoSPARC URL (defaults to instance.base_url from config.toml)")
+    s_login.add_argument("--email", default=None)
+    s_login.add_argument("--expires", type=int, default=None, help="Session lifetime in seconds (default: 14 days)")
+    s_login.set_defaults(func=_cmd_login)
 
     s_doc = sub.add_parser("doctor", help="Check API, SSH, remote Python, and config health (masked)")
     s_doc.set_defaults(func=_cmd_doctor)
@@ -578,6 +792,119 @@ def build_parser() -> argparse.ArgumentParser:
     sp_lc.add_argument("--init-res", type=float, default=None)
     sp_lc.add_argument("--skip-voltools", action="store_true")
     sp_lc.set_defaults(func=_cmd_submit)
+
+    sp_gen = ss.add_parser("job", help="Create and queue any registered CryoSPARC job type")
+    _add_pw(sp_gen)
+    sp_gen.add_argument("--type", required=True, help="CryoSPARC job type key (see `csctl job types`)")
+    sp_gen.add_argument("--in", dest="inputs", action="append", help="Input connection SLOT=JOB:OUTPUT[,JOB2:OUTPUT] (repeatable)")
+    sp_gen.add_argument("--slot", dest="slots", action="append", help="Low-level slot override SLOT=IN_RES:OUT_RES (repeatable)")
+    sp_gen.add_argument("--param", dest="params", action="append", help="Job parameter KEY=VALUE (repeatable, JSON values supported)")
+    sp_gen.add_argument("--title", default=None)
+    sp_gen.add_argument("--interactive", action="store_true")
+    sp_gen.add_argument("--gpus", default=None, help="Comma-separated GPU indices on target lane (e.g. 0,1)")
+    sp_gen.add_argument("--oversubscribe", action="store_true")
+    sp_gen.set_defaults(func=_cmd_submit)
+
+    # projects
+    s_pr = sub.add_parser("projects", help="List or create CryoSPARC projects")
+    spr = s_pr.add_subparsers(dest="proj_cmd", required=True)
+    spr_l = spr.add_parser("list")
+    spr_l.set_defaults(func=_cmd_projects)
+    spr_c = spr.add_parser("create")
+    spr_c.add_argument("--parent-path", required=True)
+    spr_c.add_argument("--title", required=True)
+    spr_c.add_argument("--desc", default=None)
+    spr_c.add_argument("--dry-run", action="store_true")
+    spr_c.set_defaults(func=_cmd_projects)
+
+    # workspaces
+    s_ws = sub.add_parser("workspaces", help="List or create workspaces in a project")
+    sws = s_ws.add_subparsers(dest="ws_cmd", required=True)
+    sws_l = sws.add_parser("list")
+    sws_l.add_argument("project")
+    sws_l.set_defaults(func=_cmd_workspaces)
+    sws_c = sws.add_parser("create")
+    sws_c.add_argument("project")
+    sws_c.add_argument("--title", required=True)
+    sws_c.add_argument("--desc", default=None)
+    sws_c.add_argument("--dry-run", action="store_true")
+    sws_c.set_defaults(func=_cmd_workspaces)
+
+    # job inspection & lifecycle
+    s_jb = sub.add_parser("job", help="Inspect, query specs, and manage job lifecycle")
+    sjb = s_jb.add_subparsers(dest="job_cmd", required=True)
+    sjb_i = sjb.add_parser("info")
+    sjb_i.add_argument("project"); sjb_i.add_argument("job")
+    sjb_i.set_defaults(func=_cmd_job)
+    sjb_lg = sjb.add_parser("logs")
+    sjb_lg.add_argument("project"); sjb_lg.add_argument("job")
+    sjb_lg.add_argument("--raw", action="store_true", help="Fetch raw worker log instead of event logs")
+    sjb_lg.add_argument("--tail", type=int, default=50)
+    sjb_lg.add_argument("--level", default=None, help="Filter event type (e.g. error, warning, text)")
+    sjb_lg.set_defaults(func=_cmd_job)
+    sjb_ty = sjb.add_parser("types")
+    sjb_ty.add_argument("--project", default=None)
+    sjb_ty.add_argument("--category", default=None)
+    sjb_ty.set_defaults(func=_cmd_job)
+    sjb_sp = sjb.add_parser("spec")
+    sjb_sp.add_argument("job_type")
+    sjb_sp.add_argument("--project", default=None)
+    sjb_sp.set_defaults(func=_cmd_job)
+    sjb_k = sjb.add_parser("kill")
+    sjb_k.add_argument("project"); sjb_k.add_argument("job"); sjb_k.add_argument("--dry-run", action="store_true")
+    sjb_k.set_defaults(func=_cmd_job)
+    sjb_cl = sjb.add_parser("clear")
+    sjb_cl.add_argument("project"); sjb_cl.add_argument("job")
+    sjb_cl.add_argument("--descendants", action="store_true")
+    sjb_cl.add_argument("--dry-run", action="store_true")
+    sjb_cl.set_defaults(func=_cmd_job)
+    sjb_rs = sjb.add_parser("restart")
+    sjb_rs.add_argument("project"); sjb_rs.add_argument("job"); sjb_rs.add_argument("--dry-run", action="store_true")
+    sjb_rs.set_defaults(func=_cmd_job)
+    sjb_cn = sjb.add_parser("clone")
+    sjb_cn.add_argument("project"); sjb_cn.add_argument("job")
+    sjb_cn.add_argument("--workspace", default=None)
+    sjb_cn.add_argument("--dry-run", action="store_true")
+    sjb_cn.set_defaults(func=_cmd_job)
+    sjb_cc = sjb.add_parser("clone-chain")
+    sjb_cc.add_argument("project"); sjb_cc.add_argument("start_job"); sjb_cc.add_argument("end_job")
+    sjb_cc.add_argument("--workspace", default=None)
+    sjb_cc.add_argument("--new-workspace-title", default=None)
+    sjb_cc.add_argument("--dry-run", action="store_true")
+    sjb_cc.set_defaults(func=_cmd_job)
+    sjb_q = sjb.add_parser("queue")
+    sjb_q.add_argument("project"); sjb_q.add_argument("job")
+    sjb_q.add_argument("--lane", default=None)
+    sjb_q.add_argument("--gpus", default=None, help="Comma-separated GPU indices")
+    sjb_q.add_argument("--oversubscribe", action="store_true")
+    sjb_q.add_argument("--dry-run", action="store_true")
+    sjb_q.set_defaults(func=_cmd_job)
+    sjb_sf = sjb.add_parser("set-final")
+    sjb_sf.add_argument("project"); sjb_sf.add_argument("job")
+    sjb_sf.add_argument("--unset", action="store_true")
+    sjb_sf.add_argument("--dry-run", action="store_true")
+    sjb_sf.set_defaults(func=_cmd_job)
+    sjb_ci = sjb.add_parser("clear-intermediate")
+    sjb_ci.add_argument("project"); sjb_ci.add_argument("job", nargs="?", default=None)
+    sjb_ci.add_argument("--include-final", action="store_true")
+    sjb_ci.add_argument("--dry-run", action="store_true")
+    sjb_ci.set_defaults(func=_cmd_job)
+    sjb_ab = sjb.add_parser("apply-blueprint")
+    sjb_ab.add_argument("project"); sjb_ab.add_argument("job"); sjb_ab.add_argument("blueprint_id")
+    sjb_ab.add_argument("--dry-run", action="store_true")
+    sjb_ab.set_defaults(func=_cmd_job)
+
+    # workflows & blueprints
+    s_wf = sub.add_parser("workflows", help="List CryoSPARC v5 workflows")
+    swf = s_wf.add_subparsers(dest="wf_cmd", required=True)
+    swf_l = swf.add_parser("list")
+    swf_l.set_defaults(func=_cmd_workflows)
+
+    s_bp = sub.add_parser("blueprints", help="List CryoSPARC v5 blueprints")
+    sbp = s_bp.add_subparsers(dest="bp_cmd", required=True)
+    sbp_l = sbp.add_parser("list")
+    sbp_l.add_argument("--job-type", default=None)
+    sbp_l.set_defaults(func=_cmd_blueprints)
 
     # curate
     s_cur = sub.add_parser("curate", help="Curate Exposures v2 interactive helpers")

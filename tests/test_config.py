@@ -14,6 +14,7 @@ def test_default_config_is_neutral() -> None:
     assert cfg.defaults.abinit_batch_target_max == 0
     assert cfg.defaults.output_f16 is False
     assert cfg.class2d_presets == {}
+    assert cfg.ui.lang == "en"
 
 
 def test_load_config_and_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -46,6 +47,9 @@ class2D_max_res = 6.0
 provider = "bark"
 bark_url = "https://api.day.app/SECRETKEY123/"
 bark_group = "CryoSPARC"
+
+[ui]
+lang = "zh"
 """,
         encoding="utf-8",
     )
@@ -57,6 +61,7 @@ bark_group = "CryoSPARC"
     assert cfg.get_microscope("scope_a").psize_A == 1.05
     assert cfg.class2d_presets["fast"] == {"class2D_K": 50, "class2D_max_res": 6.0}
     assert cfg.notify.provider == "bark"
+    assert cfg.ui.lang == "zh"
     with pytest.raises(ConfigError):
         cfg.get_microscope("unknown")
 

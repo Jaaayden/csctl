@@ -182,6 +182,11 @@ class WatchConfig:
 
 
 @dataclass
+class UiConfig:
+    lang: str = "en"
+
+
+@dataclass
 class GpuSharingConfig:
     enabled: bool = False
     prefer_free_gpus_first: bool = True
@@ -201,6 +206,7 @@ class CsctlConfig:
     gpu_sharing: GpuSharingConfig = field(default_factory=GpuSharingConfig)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
     watch: WatchConfig = field(default_factory=WatchConfig)
+    ui: UiConfig = field(default_factory=UiConfig)
     source_path: Path | None = None
 
     def get_lane(self, name: str) -> LaneConfig | None:
@@ -251,6 +257,7 @@ def load_config(path: str | Path | None = None, *, allow_missing: bool = False) 
     gshare_raw = raw.get("gpu_sharing") or {}
     notif_raw = raw.get("notify") or {}
     watch_raw = raw.get("watch") or {}
+    ui_raw = raw.get("ui") or {}
 
     instance = InstanceConfig(**_filter_dataclass(InstanceConfig, inst_raw))
     scheduler = SchedulerConfig(**_filter_dataclass(SchedulerConfig, sched_raw))
@@ -282,6 +289,7 @@ def load_config(path: str | Path | None = None, *, allow_missing: bool = False) 
             f"Invalid notify.provider {notify.provider!r}; expected 'bark', 'webhook', or 'none'."
         )
     watch = WatchConfig(**_filter_dataclass(WatchConfig, watch_raw))
+    ui = UiConfig(**_filter_dataclass(UiConfig, ui_raw))
 
     return CsctlConfig(
         instance=instance,
@@ -293,6 +301,7 @@ def load_config(path: str | Path | None = None, *, allow_missing: bool = False) 
         gpu_sharing=gpu_sharing,
         notify=notify,
         watch=watch,
+        ui=ui,
         source_path=cfg_path,
     )
 

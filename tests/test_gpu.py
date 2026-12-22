@@ -1,9 +1,12 @@
+from types import SimpleNamespace
+
 from csctl.config import CsctlConfig, LaneConfig, SchedulerConfig
 from csctl.gpu import (
     GpuInfo,
     LaneStatus,
     choose_gpu_count,
     parse_nvidia_smi_output,
+    query_lane_gpu_via_api,
     recommend_lane,
 )
 
@@ -82,3 +85,29 @@ def test_default_lane_switches_when_much_busier() -> None:
     }
     rec = recommend_lane(cfg, st, data_path=None)
     assert rec["lane"] == "lane-a" and rec["num_gpus"] == 2
+
+
+def test_query_lane_gpu_via_api_fallback() -> None:
+    lane = LaneConfig(name="api-lane", ssh_host="")
+    nodes = [
+        SimpleNamespace(
+            lane="api-lane",
+            config=SimpleNamespace(
+                gpus=[
+                    SimpleNamespace(id=0, mem=16 * 1024 ** 3),
+                    SimpleNamespace(id=1, mem=16 * 1024 ** 3),
+                    SimpleNamespace(id=2, mem=16 * 1024 ** 3),
+                ],
+                resource_slots=SimpleNamespace(GPU=[0, 1, 2]),
+            ),
+        )
+    ]
+    active_jobs = [
+        {"lane": "api-lane", "status": "running", "allocated_gpus": [1]},
+        {"lane": "api-lane", "status": "queued", "allocated_gpus": [2]},
+    ]
+    st = query_lane_gpu_via_api(lane, nodes, active_jobs)
+    assert st.ok is True
+    assert st.source == "cryosparc_api"
+    assert st.total_gpus == 3
+    assert st.clean_free_indices == [0, 2]

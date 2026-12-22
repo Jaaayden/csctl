@@ -82,3 +82,7 @@ heartbeat_sec = 0
 bark_on_intermediate_complete = true
 bark_on_fail = false
 bark_on_disconnect = false
+
+[ui]
+# Output/notification language: "en" (default) | "zh"
+lang = "en"
