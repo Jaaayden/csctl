@@ -2,13 +2,13 @@
 
 # csctl — 跨平台 CryoSPARC v5.1 CLI 工具箱
 
-`csctl` 是一个基于 `cryosparc-tools~=5.1.0` 的**纯通用、外部配置驱动** CryoSPARC v5.1 命令行工具箱，面向人工终端操作和 AI Agent 协作：
+`csctl` 是一个基于 `cryosparc-tools~=5.1.0` 的**纯通用、外部配置驱动** CryoSPARC v5.1 命令行工具箱（支持 macOS / Linux / Windows 10+，Python 3.12+），面向人工终端操作和 AI Agent 协作：
 
-- **0 Token 事件驱动守望**：`csctl watch` / `csctl watch-copy` 在本地后台轮询 CryoSPARC API 与远端目录快照，支持基于进度变化的卡死检测（不误伤长耗时运行中的任务）、跨平台防休眠（macOS `caffeinate` / Windows `SetThreadExecutionState` / Linux `systemd-inhibit`）与幂等通知（`bark` / `webhook` / `none`）。
+- **0 Token 事件驱动守望**：`csctl watch` / `csctl watch-copy` 在本地后台轮询 CryoSPARC API 与远端目录快照，支持基于进度变化的卡死检测（不误伤长耗时运行中的任务）、跨平台防休眠（`caffeinate` / `SetThreadExecutionState` / `systemd-inhibit`）与幂等通知（`bark` / `webhook` / `none`）。
 - **完整的 CryoSPARC v5.1 CLI 能力**：包含带 `--dry-run` 的标准化管道构建器、任意任务提交（`csctl submit job`）、项目/工作区管理、任务详情/日志/参数 schema/生命周期管理，以及 v5 工作流与蓝图查询。
 - **支持纯 API 或 SSH+API 双模式**：未配置 `ssh_host` 时，仍可通过 CryoSPARC 原生 `find_nodes()` 和 `browse_files()` API 完成 `doctor`、`gpu` 和预处理 movie 路径探测；配置 SSH 后可获得实时 `nvidia-smi` 状态与服务端评估拼图。
 - **零硬编码、零密钥入库**：不包含任何个人实验室地址、凭据或经验参数；全部配置保存在本机 `~/.config/csctl/config.toml`（POSIX 权限 `0600`），日志自动脱敏。
-- **多语言支持（i18n）**：默认语言为英文（`en`），可通过 `--lang`、`CSCTL_LANG` 或 `[ui] lang` 切换简体中文（`zh`）。
+- **多语言支持（i18n）**：默认语言为英文（`en`），可通过 `--lang`、`CSCTL_LANG` 或 `[ui].lang` 切换简体中文（`zh`）。
 
 ---
 
@@ -67,21 +67,7 @@ csctl login --url http://cryosparc.example.local:39000
    ```
 4. 可按需将 [`SKILL.md`](./SKILL.md) 复制或软链接到你的 AI Agent 技能目录。
 
-## 语言设置（i18n）
-
-优先级从高到低：
-
-1. 命令行参数：`csctl --lang zh ...`（或 `--lang en`）
-2. 环境变量：`CSCTL_LANG=zh`
-3. 配置文件：`[ui]` → `lang = "zh"`
-4. 默认值：`en`
-
-## 跨平台说明
-
-| 平台 / 环境 | 说明 |
-| :--- | :--- |
-| **macOS / Linux / Windows 10+** | 仅依赖 Python 3.12+ 与 `cryosparc-tools~=5.1.0`（无外部 `curl` / `mrcfile` 依赖），防休眠按系统自动切换。 |
-| **后台守望** | 默认持续运行直至完成、进入 `waiting`、失败、卡死或失联（退出码 `0/2/3/4/5/130`）；可传 `--max-wait <秒>` 做有界等待。 |
+> 切勿将 `~/.config/csctl/config.toml` 提交到公开仓库（`csctl doctor` 与通知错误会自动脱敏）；如需多设备同步，请保存在个人**私有**配置仓并软链接至 `~/.config/csctl/config.toml`。
 
 ## 常用命令速查
 
@@ -91,17 +77,10 @@ csctl login --url http://cryosparc.example.local:39000
 | 项目与工作区 | `csctl projects list` / `csctl projects create --parent-path /data --title Demo` / `csctl workspaces list P1` / `csctl workspaces create P1 --title Work` |
 | 任务详情与生命周期 | `csctl job info P1 J5` / `csctl job logs P1 J5 [--raw] [--tail 50]` / `csctl job types [--category reconstruction]` / `csctl job spec homo_abinit` / `csctl job {kill,clear,restart,clone,clone-chain,queue,set-final,clear-intermediate,apply-blueprint} ... --dry-run` |
 | 工作流与蓝图 | `csctl workflows list` / `csctl blueprints list [--job-type class_2D_new]` |
-| 状态与守望 | `csctl status P1 [J1,J2]` / `csctl watch P1 J1,J2 --workspace W1` / `csctl watch-copy --dir /path/to/movies --expected 1000 --microscope default` |
+| 状态与守望 | `csctl status P1 [J1,J2]` / `csctl watch P1 J1,J2 --workspace W1 [--max-wait <秒>]` / `csctl watch-copy --dir /path/to/movies --expected 1000 --microscope default` |
 | 任意任务提交 | `csctl submit job P1 W1 --type hetero_refine --in particles=J1:particles --in volume=J2:volume,J3:volume --param refine_num_classes=3 --dry-run` |
 | 管道构建器 | `csctl project-init P1` / `csctl submit {preproc,template-pick,abinit-round,reextract,class2d,nu,rebalance,global-ctf,exp-split,rbmc,local} P1 W1 ... --dry-run` |
 | 交互辅助 | `csctl curate {summary,apply} P1 J5 ...` / `csctl inspect {summary,apply} P1 J8 ...` |
 | 评估与对比 | `csctl eval abinit P1 J12,J13 [--ref J11:0]` / `csctl eval nu P1 J20,J21` |
 
 所有写操作（`submit`、`projects create`、`workspaces create`、`job`）均支持 `--dry-run`。完整参数通过 `csctl <cmd> --help` 查看。
-
-## 安全与多设备配置同步
-
-- `config.toml`、`state/`、`*.jpg`、`*.png` 已被 `.gitignore` 忽略。
-- `csctl doctor` 与通知错误日志会自动对 Bark key、token、password、license 脱敏。
-- 本地运行状态与看板默认保存在 `~/.config/csctl/state/`（可用 `CSCTL_STATE_DIR` 覆盖）。
-- 如需跨设备备份和同步你的私有 `config.toml`，请保存在个人**私有**配置仓库并软链接至 `~/.config/csctl/config.toml`（不要放进本公开仓库）。
