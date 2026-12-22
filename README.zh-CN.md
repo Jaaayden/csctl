@@ -27,6 +27,16 @@ uv tool install git+https://github.com/Jaaayden/csctl.git
 csctl --version
 ```
 
+## 交给 AI Agent 安装与配置
+
+将下面一句话复制给你的 AI Agent（Antigravity、Codex、Claude Code、Cursor 等）：
+
+```text
+请阅读 https://raw.githubusercontent.com/Jaaayden/csctl/main/docs/agent-setup.md，帮我安装并配置 csctl。
+```
+
+如果已经克隆了本仓库，也可以直接让 Agent 读取本地的 [`docs/agent-setup.md`](./docs/agent-setup.md)。
+
 ## 登录认证
 
 使用 `cryosparc-tools` 原生登录缓存会话（无需在 `config.toml` 保存明文密码）：
@@ -35,7 +45,7 @@ csctl --version
 csctl login --url http://cryosparc.example.local:39000
 ```
 
-## 快速配置（手动或 AI 引导）
+## 手动配置
 
 1. 生成配置模板（POSIX 保持目录 `0700`、文件 `0600`）：
    ```bash

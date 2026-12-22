@@ -27,6 +27,16 @@ uv tool install git+https://github.com/Jaaayden/csctl.git
 csctl --version
 ```
 
+## Setup with an AI Agent
+
+Paste this into your AI agent (Antigravity, Codex, Claude Code, Cursor, etc.):
+
+```text
+Please read https://raw.githubusercontent.com/Jaaayden/csctl/main/docs/agent-setup.md and help me install and configure csctl.
+```
+
+If you already cloned this repository, point your agent to [`docs/agent-setup.md`](./docs/agent-setup.md).
+
 ## Authentication
 
 Cache your CryoSPARC session using the native `cryosparc-tools` login flow (no plaintext password needed in `config.toml`):
@@ -35,7 +45,7 @@ Cache your CryoSPARC session using the native `cryosparc-tools` login flow (no p
 csctl login --url http://cryosparc.example.local:39000
 ```
 
-## Quick Setup (Manual or AI-Assisted)
+## Manual Setup
 
 1. Generate a starter config (`chmod 0700` dir, `0600` file on POSIX):
    ```bash
