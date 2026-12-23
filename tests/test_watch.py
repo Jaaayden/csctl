@@ -3,9 +3,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from csctl.config import CsctlConfig, NotifyConfig, WatchConfig
+from csctl.config import CsctlConfig, LaneConfig, MicroscopePreset, NotifyConfig, WatchConfig
 from csctl.state import ProjectStateStore
-from csctl.watch import CopySnapshot, evaluate_copy_state, parse_progress_from_logs, run_watch
+from csctl.watch import (
+    CopySnapshot,
+    _net_retry_delay,
+    evaluate_copy_state,
+    parse_progress_from_logs,
+    run_watch,
+    run_watch_copy,
+)
 
 
 def test_parse_progress_from_logs() -> None:
@@ -137,3 +144,116 @@ def test_state_store_idempotent_notifications(tmp_path: Path) -> None:
     s1.save()
     s2 = ProjectStateStore("P1", state_dir=tmp_path)
     assert s2.is_notified("J1", "completed")
+
+
+def test_net_retry_delay_backoff() -> None:
+    # Bounded mode keeps <= 30s
+    assert _net_retry_delay(1, 60, unlimited=False) == 30.0
+    assert _net_retry_delay(4, 20, unlimited=False) == 20.0
+    # Unlimited mode backs off 15 -> 30 -> 60 (capped at max(interval, 60))
+    assert _net_retry_delay(1, 60, unlimited=True) == 15.0
+    assert _net_retry_delay(2, 60, unlimited=True) == 30.0
+    assert _net_retry_delay(3, 60, unlimited=True) == 60.0
+    assert _net_retry_delay(10, 60, unlimited=True) == 60.0
+    assert _net_retry_delay(5, 90, unlimited=True) == 90.0
+
+
+def test_watch_unlimited_net_retry_recovers_without_false_stall(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setenv("CSCTL_STATE_DIR", str(tmp_path))
+    clock = [0.0]
+
+    def fake_mono() -> float:
+        return clock[0]
+
+    def fake_sleep(sec: float) -> None:
+        clock[0] += sec
+
+    monkeypatch.setattr("csctl.watch.time.monotonic", fake_mono)
+    monkeypatch.setattr("csctl.watch.time.sleep", fake_sleep)
+
+    # First poll: running at count 10; next 25 polls (~25 min outage) raise ConnectionError;
+    # then reconnects with same count 10 (must NOT false-stall despite outage > stall_minutes=20!),
+    # then completes cleanly.
+    j = _FakeJob("J10", "homo_abinit", ["running", "running", "completed"], [10, 10, 100])
+    calls = [0]
+
+    def flaky_connect(*_a, **_kw):
+        calls[0] += 1
+        if 2 <= calls[0] <= 26:
+            raise ConnectionError("network unreachable")
+        return _fake_cs(j)
+
+    monkeypatch.setattr("csctl.watch.connect_cryosparc", flaky_connect)
+    cfg = CsctlConfig(
+        notify=NotifyConfig(provider="none"),
+        watch=WatchConfig(poll_interval_sec=60, stall_minutes=20, max_net_errors=0),
+    )
+    rc = run_watch(cfg, "P1", ["J10"], no_awake=True, bark_done=False)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "reconnected after 25 errors" in out
+    assert json.loads(out.strip().splitlines()[-1])["reason"] == "all_completed"
+
+
+def test_watch_unlimited_net_retry_respects_max_wait(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setenv("CSCTL_STATE_DIR", str(tmp_path))
+    clock = [0.0]
+    monkeypatch.setattr("csctl.watch.time.monotonic", lambda: clock[0])
+
+    def fake_sleep(sec: float) -> None:
+        clock[0] += sec
+
+    monkeypatch.setattr("csctl.watch.time.sleep", fake_sleep)
+    monkeypatch.setattr(
+        "csctl.watch.connect_cryosparc",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ConnectionError("offline")),
+    )
+    cfg = CsctlConfig(
+        notify=NotifyConfig(provider="none"),
+        watch=WatchConfig(poll_interval_sec=30, max_net_errors=0),
+    )
+    rc = run_watch(cfg, "P1", ["J11"], max_wait_sec=90, no_awake=True, bark_done=False)
+    assert rc == 5
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["reason"] == "max_wait_reached"
+    assert payload["consecutive_errors"] >= 3
+
+
+def test_watch_copy_unlimited_net_retry_recovers(monkeypatch, capsys) -> None:
+    clock = [0.0]
+    monkeypatch.setattr("csctl.watch.time.monotonic", lambda: clock[0])
+
+    def fake_sleep(sec: float) -> None:
+        clock[0] += sec
+
+    monkeypatch.setattr("csctl.watch.time.sleep", fake_sleep)
+    calls = [0]
+
+    def flaky_snap(*_a, **_kw) -> CopySnapshot:
+        calls[0] += 1
+        if calls[0] == 1:
+            return CopySnapshot(count=100, total_bytes=1024, max_mtime=100.0, open_writers=0)
+        if 2 <= calls[0] <= 15:
+            raise RuntimeError("SSH disconnected")
+        return CopySnapshot(count=500, total_bytes=5120, max_mtime=200.0, open_writers=0)
+
+    monkeypatch.setattr("csctl.watch._remote_copy_snapshot", flaky_snap)
+    cfg = CsctlConfig(
+        lanes=[LaneConfig(name="n1", ssh_host="u@h")],
+        microscopes={"default": MicroscopePreset(name="default")},
+        notify=NotifyConfig(provider="none"),
+        watch=WatchConfig(copy_stall_minutes=10, max_net_errors=0),
+    )
+    rc = run_watch_copy(
+        cfg,
+        "/data/movies",
+        expected=500,
+        poll_interval=30,
+        stable_exact_sec=60,
+        no_awake=True,
+        bark_done=False,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "reconnected after 14 errors" in out
+    assert json.loads(out.strip().splitlines()[-1])["reason"] == "completed_exact"

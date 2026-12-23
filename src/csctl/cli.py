@@ -258,6 +258,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         manual_jobs=manual,
         poll_interval=args.poll_interval,
         stall_minutes=args.stall_minutes,
+        max_net_errors=args.max_net_errors,
         max_wait_sec=args.max_wait,
         heartbeat_sec=args.heartbeat,
         bark_progress=False if args.no_bark_progress else None,
@@ -282,6 +283,7 @@ def _cmd_watch_copy(args: argparse.Namespace) -> int:
         stable_exact_sec=args.stable_exact,
         stable_near_sec=args.stable_near,
         stall_minutes=args.stall_minutes,
+        max_net_errors=args.max_net_errors,
         max_wait_sec=args.max_wait,
         bark_done=not args.no_bark_done,
         bark_on_stall=not args.no_bark_stall,
@@ -625,6 +627,12 @@ def build_parser() -> argparse.ArgumentParser:
     s_w.add_argument("--manual-jobs", default="", help="Comma-separated waiting jobs needing human action (triggers Bark)")
     s_w.add_argument("--poll-interval", type=int, default=None)
     s_w.add_argument("--stall-minutes", type=int, default=None)
+    s_w.add_argument(
+        "--max-net-errors",
+        type=int,
+        default=None,
+        help="Consecutive network errors before exiting (0 = unlimited retry with backoff)",
+    )
     s_w.add_argument("--max-wait", type=int, default=0, help="Optional bounded wait seconds (0 = unlimited while progressing)")
     s_w.add_argument("--heartbeat", type=int, default=None, help="Optional periodic Bark heartbeat interval (seconds)")
     s_w.add_argument("--no-bark-progress", action="store_true")
@@ -644,6 +652,12 @@ def build_parser() -> argparse.ArgumentParser:
     s_wc.add_argument("--stable-exact", type=int, default=60)
     s_wc.add_argument("--stable-near", type=int, default=120)
     s_wc.add_argument("--stall-minutes", type=int, default=None)
+    s_wc.add_argument(
+        "--max-net-errors",
+        type=int,
+        default=None,
+        help="Consecutive SSH errors before exiting (0 = unlimited retry with backoff)",
+    )
     s_wc.add_argument("--max-wait", type=int, default=0)
     s_wc.add_argument("--no-bark-done", action="store_true")
     s_wc.add_argument("--no-bark-stall", action="store_true")

@@ -77,6 +77,7 @@ webhook_headers = {}
 poll_interval_sec = 60
 stall_minutes = 60
 copy_stall_minutes = 10
+# Consecutive network errors before exiting (0 = unlimited retry with backoff until reconnected)
 max_net_errors = 5
 heartbeat_sec = 0
 bark_on_intermediate_complete = true

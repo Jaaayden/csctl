@@ -202,6 +202,32 @@ def _output_result(payload: dict[str, Any], as_json: bool = True) -> None:
         print(f"RESULT: {payload.get('reason')} | {json.dumps(payload, ensure_ascii=False)}", flush=True)
 
 
+def _net_retry_delay(consec_errors: int, interval: int, unlimited: bool) -> float:
+    """Compute retry delay (seconds) after consecutive network/API errors."""
+    if not unlimited:
+        return float(min(interval, 30))
+    base = max(5, min(interval, 15))
+    cap = max(interval, 60)
+    return float(min(cap, base * (2 ** max(0, consec_errors - 1))))
+
+
+def _interruptible_sleep(
+    seconds: float,
+    is_stopped: Any,
+    *,
+    deadline: float | None = None,
+) -> None:
+    """Sleep up to `seconds` while checking `is_stopped()` and an optional monotonic `deadline`."""
+    end = time.monotonic() + max(0.0, seconds)
+    if deadline is not None:
+        end = min(end, deadline)
+    while not is_stopped():
+        rem = end - time.monotonic()
+        if rem <= 0:
+            break
+        time.sleep(min(1.0, rem))
+
+
 def run_watch(
     cfg: CsctlConfig,
     project_uid: str,
@@ -211,6 +237,7 @@ def run_watch(
     manual_jobs: set[str] | None = None,
     poll_interval: int | None = None,
     stall_minutes: int | None = None,
+    max_net_errors: int | None = None,
     max_wait_sec: int = 0,
     heartbeat_sec: int | None = None,
     bark_progress: bool | None = None,
@@ -232,7 +259,9 @@ def run_watch(
     do_bark_progress = cfg.watch.bark_on_intermediate_complete if bark_progress is None else bark_progress
     do_bark_fail = cfg.watch.bark_on_fail if bark_on_fail is None else bark_on_fail
     do_bark_disc = cfg.watch.bark_on_disconnect if bark_on_disconnect is None else bark_on_disconnect
-    max_net_err = max(1, cfg.watch.max_net_errors)
+    raw_max_net = cfg.watch.max_net_errors if max_net_errors is None else int(max_net_errors)
+    unlimited_net_retry = raw_max_net <= 0
+    max_net_err = 0 if unlimited_net_retry else raw_max_net
 
     store = ProjectStateStore(project_uid)
     stop_requested = False
@@ -246,8 +275,10 @@ def run_watch(
 
     title_prefix = f"{project_uid}-{workspace_uid}" if workspace_uid else project_uid
     start_wall = time.monotonic()
+    deadline_wall = (start_wall + max_wait_sec) if max_wait_sec > 0 else None
     last_hb = start_wall
     consec_errors = 0
+    disconnect_started: float | None = None
 
     last_fp: dict[str, tuple[Any, ...]] = {}
     last_change: dict[str, float] = {}
@@ -277,15 +308,29 @@ def run_watch(
                             info["eta_s"] = round(eta_s, 1) if eta_s is not None else None
                         infos.append(info)
                         store.update_job_snapshot(juid, {k: v for k, v in info.items() if k != "tail_lines"})
+                    if consec_errors > 0:
+                        outage_s = max(0.0, now_wall - (disconnect_started or now_wall))
+                        for k in list(last_change.keys()):
+                            last_change[k] += outage_s
+                        print(
+                            f"[{datetime.now().strftime('%H:%M:%S')}] {title_prefix} reconnected "
+                            f"after {consec_errors} errors ({format_duration(outage_s)})",
+                            flush=True,
+                        )
                     consec_errors = 0
+                    disconnect_started = None
                 except Exception as exc:
                     consec_errors += 1
+                    if disconnect_started is None:
+                        disconnect_started = now_wall
+                    retry_s = _net_retry_delay(consec_errors, interval, unlimited_net_retry)
+                    err_limit_str = f"{consec_errors}/inf, retry in {int(retry_s)}s" if unlimited_net_retry else f"{consec_errors}/{max_net_err}"
                     print(
                         f"[{datetime.now().strftime('%H:%M:%S')}] {title_prefix} API error "
-                        f"({consec_errors}/{max_net_err}): {exc}",
+                        f"({err_limit_str}): {exc}",
                         flush=True,
                     )
-                    if consec_errors >= max_net_err:
+                    if not unlimited_net_retry and consec_errors >= max_net_err:
                         if do_bark_disc:
                             send_notification(
                                 cfg.notify,
@@ -303,7 +348,20 @@ def run_watch(
                             }
                         )
                         return 4
-                    time.sleep(min(interval, 30))
+                    if max_wait_sec > 0 and (time.monotonic() - start_wall >= max_wait_sec):
+                        _output_result(
+                            {
+                                "reason": "max_wait_reached",
+                                "project": project_uid,
+                                "workspace": workspace_uid,
+                                "elapsed_s": round(time.monotonic() - start_wall, 1),
+                                "consecutive_errors": consec_errors,
+                                "error": str(exc)[:300],
+                                "jobs": watched,
+                            }
+                        )
+                        return 5
+                    _interruptible_sleep(retry_s, lambda: stop_requested, deadline=deadline_wall)
                     continue
 
                 # Check terminal failures first (wake Agent for self-healing; Bark only if requested)
@@ -519,9 +577,7 @@ def run_watch(
                     return 5
 
                 # Interruptible sleep
-                sleep_end = time.monotonic() + interval
-                while not stop_requested and time.monotonic() < sleep_end:
-                    time.sleep(min(1.0, sleep_end - time.monotonic()))
+                _interruptible_sleep(interval, lambda: stop_requested, deadline=deadline_wall)
     finally:
         signal.signal(signal.SIGINT, old_sigint)
         signal.signal(signal.SIGTERM, old_sigterm)
@@ -630,6 +686,7 @@ def run_watch_copy(
     stable_exact_sec: int = 60,
     stable_near_sec: int = 120,
     stall_minutes: int | None = None,
+    max_net_errors: int | None = None,
     max_wait_sec: int = 0,
     bark_done: bool = True,
     bark_on_stall: bool = True,
@@ -642,6 +699,9 @@ def run_watch_copy(
     stall_sec = max(60, int((stall_minutes if stall_minutes is not None else cfg.watch.copy_stall_minutes) * 60))
     interval = max(10, int(poll_interval))
     eff_lang = resolve_lang(lang, cfg.ui.lang)
+    raw_max_net = cfg.watch.max_net_errors if max_net_errors is None else int(max_net_errors)
+    unlimited_net_retry = raw_max_net <= 0
+    max_net_err = 0 if unlimited_net_retry else raw_max_net
 
     stop_requested = False
 
@@ -655,8 +715,10 @@ def run_watch_copy(
     prev_sig: tuple[int, int, float] | None = None
     last_change_wall = time.monotonic()
     start_wall = last_change_wall
+    deadline_wall = (start_wall + max_wait_sec) if max_wait_sec > 0 else None
     samples: list[tuple[float, int]] = []
     consec_errors = 0
+    disconnect_started: float | None = None
 
     try:
         with keep_awake(not no_awake, reason=f"csctl watch-copy {Path(target_dir).name}"):
@@ -666,15 +728,28 @@ def run_watch_copy(
                     snap = _remote_copy_snapshot(
                         lane.ssh_host, target_dir, preset.extensions, preset.exclude_patterns
                     )
+                    if consec_errors > 0:
+                        outage_s = max(0.0, now_wall - (disconnect_started or now_wall))
+                        last_change_wall += outage_s
+                        print(
+                            f"[{datetime.now().strftime('%H:%M:%S')}] watch-copy {Path(target_dir).name} "
+                            f"reconnected after {consec_errors} errors ({format_duration(outage_s)})",
+                            flush=True,
+                        )
                     consec_errors = 0
+                    disconnect_started = None
                 except Exception as exc:
                     consec_errors += 1
+                    if disconnect_started is None:
+                        disconnect_started = now_wall
+                    retry_s = _net_retry_delay(consec_errors, interval, unlimited_net_retry)
+                    err_limit_str = f"{consec_errors}/inf, retry in {int(retry_s)}s" if unlimited_net_retry else f"{consec_errors}/{max_net_err}"
                     print(
                         f"[{datetime.now().strftime('%H:%M:%S')}] watch-copy error "
-                        f"({consec_errors}/{cfg.watch.max_net_errors}): {exc}",
+                        f"({err_limit_str}): {exc}",
                         flush=True,
                     )
-                    if consec_errors >= cfg.watch.max_net_errors:
+                    if not unlimited_net_retry and consec_errors >= max_net_err:
                         if bark_on_stall:
                             send_notification(
                                 cfg.notify,
@@ -689,7 +764,18 @@ def run_watch_copy(
                             )
                         _output_result({"reason": "unreachable", "dir": target_dir, "error": str(exc)[:300]})
                         return 4
-                    time.sleep(min(interval, 30))
+                    if max_wait_sec > 0 and (time.monotonic() - start_wall >= max_wait_sec):
+                        _output_result(
+                            {
+                                "reason": "max_wait_reached",
+                                "dir": target_dir,
+                                "elapsed_s": round(time.monotonic() - start_wall, 1),
+                                "consecutive_errors": consec_errors,
+                                "error": str(exc)[:300],
+                            }
+                        )
+                        return 5
+                    _interruptible_sleep(retry_s, lambda: stop_requested, deadline=deadline_wall)
                     continue
 
                 cur_sig = (snap.count, snap.total_bytes, snap.max_mtime)
@@ -784,9 +870,7 @@ def run_watch_copy(
                     )
                     return 5
 
-                sleep_end = time.monotonic() + interval
-                while not stop_requested and time.monotonic() < sleep_end:
-                    time.sleep(min(1.0, sleep_end - time.monotonic()))
+                _interruptible_sleep(interval, lambda: stop_requested, deadline=deadline_wall)
     finally:
         signal.signal(signal.SIGINT, old_sigint)
         signal.signal(signal.SIGTERM, old_sigterm)
