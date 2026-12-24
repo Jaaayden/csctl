@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from csctl import __version__
-from csctl.client import connect_cryosparc, resolve_remote_python, ssh_run
+from csctl.client import (
+    connect_cryosparc,
+    inspect_auth_session,
+    resolve_login_expires,
+    resolve_remote_python,
+    ssh_run,
+)
 from csctl.config import ConfigError, init_config, load_config, mask_secret, mask_url
 from csctl.evaluate import compare_nu, eval_abinit, format_nu_comparison
 from csctl.export import export_project, format_export_markdown
@@ -80,17 +86,40 @@ def _cmd_init(args: argparse.Namespace) -> int:
 def _cmd_login(args: argparse.Namespace) -> int:
     from cryosparc import cli as cs_cli
 
+    expires_in = resolve_login_expires(days=args.days, expires=args.expires)
     url = args.url
-    if not url:
+    email = args.email
+    if not url or not email:
         cfg = load_config(args.config, allow_missing=True)
-        url = cfg.instance.base_url if cfg.source_path else None
-    ns = argparse.Namespace(url=url, email=args.email, password=None, expires=args.expires)
+        if not url and cfg.source_path:
+            url = cfg.instance.base_url
+        if not email and cfg.source_path and cfg.instance.email:
+            email = cfg.instance.email
+    ns = argparse.Namespace(url=url, email=email, password=None, expires=expires_in)
     cs_cli.login(ns)
     return 0
 
 
+def _format_auth_line(auth_info: dict[str, Any]) -> str:
+    source = auth_info.get("source")
+    expires_at = auth_info.get("expires_at")
+    exp_date = expires_at[:10] if isinstance(expires_at, str) and len(expires_at) >= 10 else ""
+    if source == "cached_token":
+        if auth_info.get("expired"):
+            return f"- auth: token EXPIRED ({exp_date}) — run 'csctl login' to renew (default 365 days)"
+        days_rem = auth_info.get("days_remaining")
+        line = f"- auth: token expires in {days_rem}d ({exp_date})"
+        if auth_info.get("expiring_soon"):
+            line += " [EXPIRING SOON — run 'csctl login' to renew for 365 days]"
+        return line
+    if source in ("config_password", "env_password", "config_license"):
+        return f"- auth: {source} (no token expiry)"
+    return "- auth: no cached token — run 'csctl login'"
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
+    auth_info = inspect_auth_session(cfg.instance)
     report: dict[str, Any] = {
         "version": __version__,
         "config_path": str(cfg.source_path),
@@ -103,6 +132,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         },
         "microscopes": sorted(cfg.microscopes.keys()),
         "disabled_lanes": cfg.scheduler.disabled_lanes,
+        "auth_session": auth_info,
         "cryosparc_api": {},
         "lanes": [],
     }
@@ -194,6 +224,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         f"csctl {__version__} doctor | ok={ok}",
         f"- config: {report['config_path']} (lang={report['lang']})",
         f"- api: {'OK' if report['cryosparc_api'].get('ok') else 'FAIL'} ({report['cryosparc_api'].get('lanes') or report['cryosparc_api'].get('error')})",
+        _format_auth_line(auth_info),
         f"- notify: {report['notify']['provider']} group={report['notify']['group']} ({report['notify']['endpoint'] or 'unset'})",
         f"- microscopes: {', '.join(report['microscopes']) or 'none'}",
     ]
@@ -651,7 +682,8 @@ def build_parser() -> argparse.ArgumentParser:
     s_login = sub.add_parser("login", help="Log in to CryoSPARC and cache auth session via cryosparc-tools")
     s_login.add_argument("--url", default=None, help="CryoSPARC URL (defaults to instance.base_url from config.toml)")
     s_login.add_argument("--email", default=None)
-    s_login.add_argument("--expires", type=int, default=None, help="Session lifetime in seconds (default: 14 days)")
+    s_login.add_argument("--days", type=float, default=None, help="Session lifetime in days (default: 365, max: 365)")
+    s_login.add_argument("--expires", type=int, default=None, help="Session lifetime in seconds (overrides --days; max: 31536000 / 365 days)")
     s_login.set_defaults(func=_cmd_login)
 
     s_doc = sub.add_parser("doctor", help="Check API, SSH, remote Python, and config health (masked)")

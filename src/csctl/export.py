@@ -59,12 +59,12 @@ _CURATE_KEY_FIELDS = (
     "df_tilt_angle",
     "avg_intensity",
 )
-_PICKER_TYPES = {
+_FUNNEL_PICKER_TYPES = (
     "blob_picker_gpu",
     "template_picker_gpu",
     "topaz_extract",
-    "inspect_picks_v2",
-}
+    "picker_deep_infer",
+)
 
 
 def _job_sort_key(uid: str) -> tuple[int, str]:
@@ -901,13 +901,34 @@ def _get_symmetry(jtype: str, key_params: dict[str, Any], non_default: dict[str,
     return None
 
 
+def _collect_ancestors(uid: str, parents_map: dict[str, set[str]]) -> set[str]:
+    """Return strict ancestor UIDs for `uid` (cycle-safe)."""
+    seen: set[str] = set()
+    q: deque[str] = deque(parents_map.get(uid, set()))
+    while q:
+        cur = q.popleft()
+        if cur == uid or cur in seen:
+            continue
+        seen.add(cur)
+        for par in parents_map.get(cur, set()):
+            if par != uid and par not in seen:
+                q.append(par)
+    return seen
+
+
 def _build_paper_summary(
     exported_jobs: list[dict[str, Any]],
     versions: list[str],
     final_map_uids: list[str],
     children_map: dict[str, set[str]],
     exported_by_uid: dict[str, dict[str, Any]],
+    parents_map: dict[str, set[str]] | None = None,
 ) -> dict[str, Any]:
+    pmap = (
+        parents_map
+        if parents_map is not None
+        else {j["uid"]: set(j.get("parents") or []) for j in exported_jobs}
+    )
     imports: list[dict[str, Any]] = []
     total_movies = 0
     for j in exported_jobs:
@@ -977,39 +998,101 @@ def _build_paper_summary(
         "junk_detection": junk_summary,
     }
 
-    # Particles funnel
-    picked_jobs = [j for j in exported_jobs if j["type"] in ("blob_picker_gpu", "template_picker_gpu", "topaz_extract")]
-    initial_picked = None
-    if picked_jobs:
-        pj = picked_jobs[0]
-        cnt = pj["outputs"].get("particles")
-        initial_picked = {"job": pj["uid"], "type": pj["type"], "count": cnt}
+    # Particles funnel (prefer main lineage so sibling comparisons do not pollute summary)
+    funnel_jobs = [j for j in exported_jobs if j.get("in_main_lineage", True)] or exported_jobs
+    picked_jobs = [j for j in funnel_jobs if j["type"] in _FUNNEL_PICKER_TYPES]
+    picker_ancestors = {pj["uid"]: _collect_ancestors(pj["uid"], pmap) for pj in picked_jobs}
+    all_picker_uids = {pj["uid"] for pj in picked_jobs}
 
-    extract_jobs = [j for j in exported_jobs if j["type"].startswith("extract_micrographs_")]
-    initial_extracted = None
-    reextracted: list[dict[str, Any]] = []
-    if extract_jobs:
-        ej0 = extract_jobs[0]
-        initial_extracted = {
-            "job": ej0["uid"],
-            "particles": ej0["metrics"].get("particles_extracted"),
-            "box_size_pix": ej0["metrics"].get("box_size_pix"),
-            "psize_A": ej0["metrics"].get("psize_A"),
+    def _picker_entry(pj: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "job": pj["uid"],
+            "type": pj["type"],
+            "count": pj["outputs"].get("particles"),
+            "micrographs": pj["outputs"].get("micrographs"),
         }
+
+    bootstrap_picker_jobs: list[dict[str, Any]] = []
+    primary_picker_jobs: list[dict[str, Any]] = []
+    for pj in picked_jobs:
+        uid = pj["uid"]
+        if any(uid in picker_ancestors[other_uid] for other_uid in all_picker_uids if other_uid != uid):
+            bootstrap_picker_jobs.append(pj)
+        else:
+            primary_picker_jobs.append(pj)
+    if not primary_picker_jobs and picked_jobs:
+        primary_picker_jobs = list(picked_jobs)
+        bootstrap_picker_jobs = []
+
+    bootstrap_picked = [_picker_entry(pj) for pj in bootstrap_picker_jobs]
+    initial_picked: dict[str, Any] | None = None
+    if len(primary_picker_jobs) == 1:
+        initial_picked = _picker_entry(primary_picker_jobs[0])
+    elif len(primary_picker_jobs) > 1:
+        primary_dicts = [_picker_entry(pj) for pj in primary_picker_jobs]
+        best = max(primary_dicts, key=lambda d: int(d.get("count") or 0))
+        counts = [int(d["count"]) for d in primary_dicts if d.get("count") is not None]
+        initial_picked = {
+            "job": best["job"],
+            "type": best["type"],
+            "count": sum(counts) if counts else best.get("count"),
+            "micrographs": best.get("micrographs"),
+            "jobs": primary_dicts,
+        }
+
+    extract_jobs = [j for j in funnel_jobs if j["type"].startswith("extract_micrographs_")]
+    primary_picker_anc_union: set[str] = set()
+    for pj in primary_picker_jobs:
+        primary_picker_anc_union |= picker_ancestors.get(pj["uid"], set())
+
+    def _extract_entry(ej: dict[str, Any]) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "job": ej["uid"],
+            "particles": ej["metrics"].get("particles_extracted"),
+            "box_size_pix": ej["metrics"].get("box_size_pix"),
+            "psize_A": ej["metrics"].get("psize_A"),
+        }
+        mics = ej["outputs"].get("micrographs")
+        if mics is not None:
+            entry["micrographs"] = mics
+        return entry
+
+    bootstrap_extract_jobs: list[dict[str, Any]] = []
+    primary_extract_jobs: list[dict[str, Any]] = []
+    for ej in extract_jobs:
+        if ej["uid"] in primary_picker_anc_union:
+            bootstrap_extract_jobs.append(ej)
+        else:
+            primary_extract_jobs.append(ej)
+    if not primary_extract_jobs and extract_jobs:
+        primary_extract_jobs = list(extract_jobs)
+        bootstrap_extract_jobs = []
+
+    bootstrap_extracted = [_extract_entry(ej) for ej in bootstrap_extract_jobs]
+    initial_extracted: dict[str, Any] | None = None
+    reextracted: list[dict[str, Any]] = []
+    if primary_extract_jobs:
+        ej0 = primary_extract_jobs[0]
+        initial_extracted = _extract_entry(ej0)
         base_box = ej0["metrics"].get("box_size_pix") or 0
         base_ps = ej0["metrics"].get("psize_A") or 1e9
-        for ej in extract_jobs[1:]:
+        base_uid = ej0["uid"]
+        parallel_init: list[dict[str, Any]] = [initial_extracted]
+        for ej in primary_extract_jobs[1:]:
             eb = ej["metrics"].get("box_size_pix") or 0
             ep = ej["metrics"].get("psize_A") or 1e9
-            if eb > base_box or ep < base_ps:
-                reextracted.append(
-                    {
-                        "job": ej["uid"],
-                        "particles": ej["metrics"].get("particles_extracted"),
-                        "box_size_pix": ej["metrics"].get("box_size_pix"),
-                        "psize_A": ej["metrics"].get("psize_A"),
-                    }
-                )
+            is_desc = base_uid in _collect_ancestors(ej["uid"], pmap)
+            if eb > base_box or ep < base_ps or is_desc:
+                reextracted.append(_extract_entry(ej))
+            else:
+                parallel_init.append(_extract_entry(ej))
+        if len(parallel_init) > 1:
+            ptcl_counts = [int(d["particles"]) for d in parallel_init if d.get("particles") is not None]
+            initial_extracted = {
+                **initial_extracted,
+                "particles": sum(ptcl_counts) if ptcl_counts else initial_extracted.get("particles"),
+                "jobs": parallel_init,
+            }
 
     # Final maps
     final_maps: list[dict[str, Any]] = []
@@ -1059,6 +1142,8 @@ def _build_paper_summary(
         "software": {"name": "CryoSPARC", "versions": versions},
         "acquisition": acquisition,
         "particles_funnel": {
+            "bootstrap_picked": bootstrap_picked,
+            "bootstrap_extracted": bootstrap_extracted,
             "initial_picked": initial_picked,
             "initial_extracted": initial_extracted,
             "reextracted": reextracted,
@@ -1401,6 +1486,7 @@ def export_project(
         final_map_uids,
         children_map,
         exported_by_uid,
+        parents_map=parents_map,
     )
 
     # Optional publication figures download (API-only via download_asset)
@@ -1573,9 +1659,21 @@ def format_export_markdown(data: dict[str, Any]) -> str:
             f"({_fmt_num(cur.get('kept_pct'), '%')}); thresholds: {thr_s} |"
         )
     pf = ps.get("particles_funnel") or {}
+    for bp in pf.get("bootstrap_picked") or []:
+        mics_s = f" ({_fmt_num(bp.get('micrographs'))} micrographs)" if bp.get("micrographs") is not None else ""
+        lines.append(
+            f"| Template/bootstrap picked ({bp['job']}, `{bp['type']}`) | {_fmt_num(bp.get('count'))}{mics_s} |"
+        )
     if pf.get("initial_picked"):
         ip = pf["initial_picked"]
-        lines.append(f"| Initial picked ({ip['job']}, `{ip['type']}`) | {_fmt_num(ip.get('count'))} |")
+        if ip.get("jobs"):
+            sub_s = ", ".join(f"{p['job']}: {_fmt_num(p.get('count'))}" for p in ip["jobs"])
+            lines.append(
+                f"| Initial picked ({ip['job']}, `{ip['type']}`) | {_fmt_num(ip.get('count'))} ({sub_s}) |"
+            )
+        else:
+            mics_s = f" ({_fmt_num(ip.get('micrographs'))} micrographs)" if ip.get("micrographs") is not None else ""
+            lines.append(f"| Initial picked ({ip['job']}, `{ip['type']}`) | {_fmt_num(ip.get('count'))}{mics_s} |")
     if pf.get("initial_extracted"):
         ie = pf["initial_extracted"]
         lines.append(

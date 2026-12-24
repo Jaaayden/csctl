@@ -8,8 +8,8 @@ description: Operate CryoSPARC v5.1 from the command line using the generic, con
 Prefer `csctl` subcommands over ad-hoc inline Python scripts. All instance URLs, SSH hosts, storage routing, microscope presets, optional workflow defaults, notification settings, and language (`[ui] lang = "en" | "zh"`) live in `~/.config/csctl/config.toml` (never hardcode secrets or private hosts in scripts or replies).
 
 ## 1. Setup, Auth & Health Check
-- If not authenticated yet, run `csctl login --url <url>` to cache a session token via `cryosparc-tools`.
-- If `~/.config/csctl/config.toml` does not exist, run `csctl init`, populate `config.toml` (`chmod 0600` on POSIX), and verify with `csctl doctor` (supports both SSH+API and API-only lanes).
+- If not authenticated yet, run `csctl login --url <url>` (defaults to 365 days; max 365 days via `--days`) to cache a session token via `cryosparc-tools`.
+- If `~/.config/csctl/config.toml` does not exist, run `csctl init`, populate `config.toml` (`chmod 0600` on POSIX), and verify with `csctl doctor` (reports cached token expiry and supports both SSH+API and API-only lanes).
 - Before submitting compute jobs, run `csctl gpu [--data-path <path>]` to inspect free GPUs and recommended lane allocation.
 
 ## 2. 0-Token Event-Driven Monitoring

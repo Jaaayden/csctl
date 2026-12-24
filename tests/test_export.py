@@ -754,3 +754,162 @@ def test_export_cli_writes_json_and_md(monkeypatch: pytest.MonkeyPatch, tmp_path
     rc2 = cli_main(["--config", str(cfg_file), "export", "P99", "--final", "J14", "--out", str(out_md)])
     assert rc2 == 0 and out_md.exists()
     assert "# CryoSPARC Project Export: P99" in out_md.read_text(encoding="utf-8")
+
+
+def test_export_two_stage_bootstrap_and_full_dataset_funnel(monkeypatch: pytest.MonkeyPatch) -> None:
+    jobs = [
+        _make_job(
+            "J1",
+            "import_movies",
+            outputs={
+                "imported_movies": _out(
+                    "exposure",
+                    1000,
+                    summary={"movie_blob/shape": [40, 4096, 5760], "movie_blob/psize_A": 0.85, "mscope_params/accel_kv": 300.0},
+                )
+            },
+        ),
+        _make_job(
+            "J2",
+            "patch_motion_correction_multi",
+            parents=["J1"],
+            inputs={"movies": [_conn("J1", "imported_movies")]},
+            outputs={"micrographs": _out("exposure", 1000, summary={"micrograph_blob/psize_A": 0.85})},
+        ),
+        _make_job(
+            "J3",
+            "blob_picker_gpu",
+            parents=["J2"],
+            inputs={"micrographs": [_conn("J2", "micrographs")]},
+            outputs={"particles": _out("particle", 150000), "micrographs": _out("exposure", 100)},
+        ),
+        _make_job(
+            "J4",
+            "extract_micrographs_cpu_parallel",
+            parents=["J3"],
+            inputs={"micrographs": [_conn("J3", "micrographs")], "particles": [_conn("J3", "particles")]},
+            outputs={
+                "particles": _out(
+                    "particle",
+                    120000,
+                    summary={"blob/shape": [96, 96], "blob/psize_A": 2.55, "location/micrograph_psize_A": 0.85},
+                ),
+                "micrographs": _out("exposure", 100),
+            },
+        ),
+        _make_job(
+            "J5",
+            "homo_abinit",
+            parents=["J4"],
+            inputs={"particles": [_conn("J4", "particles")]},
+            outputs={"volume_class_0": _out("volume", 1), "particles_class_0": _out("particle", 50000)},
+        ),
+        _make_job(
+            "J6",
+            "create_templates",
+            parents=["J5"],
+            inputs={"volume": [_conn("J5", "volume_class_0")]},
+            outputs={"templates": _out("template", 50)},
+        ),
+        _make_job(
+            "J7",
+            "template_picker_gpu",
+            parents=["J2", "J6"],
+            inputs={"micrographs": [_conn("J2", "micrographs")], "templates": [_conn("J6", "templates")]},
+            outputs={"particles": _out("particle", 1250000), "micrographs": _out("exposure", 1000)},
+        ),
+        _make_job(
+            "J8",
+            "template_picker_gpu",
+            parents=["J2", "J6"],
+            inputs={"micrographs": [_conn("J2", "micrographs")], "templates": [_conn("J6", "templates")]},
+            outputs={"particles": _out("particle", 9999999), "micrographs": _out("exposure", 1000)},
+        ),
+        _make_job(
+            "J9",
+            "extract_micrographs_cpu_parallel",
+            parents=["J7"],
+            inputs={"micrographs": [_conn("J7", "micrographs")], "particles": [_conn("J7", "particles")]},
+            outputs={
+                "particles": _out(
+                    "particle",
+                    1050000,
+                    summary={"blob/shape": [96, 96], "blob/psize_A": 2.55, "location/micrograph_psize_A": 0.85},
+                ),
+                "micrographs": _out("exposure", 1000),
+            },
+        ),
+        _make_job(
+            "J10",
+            "extract_micrographs_cpu_parallel",
+            parents=["J9"],
+            inputs={"micrographs": [_conn("J7", "micrographs")], "particles": [_conn("J9", "particles")]},
+            outputs={
+                "particles": _out(
+                    "particle",
+                    200000,
+                    summary={"blob/shape": [336, 336], "blob/psize_A": 0.85, "location/micrograph_psize_A": 0.85},
+                ),
+                "micrographs": _out("exposure", 995),
+            },
+        ),
+        _make_job(
+            "J11",
+            "nonuniform_refine_new",
+            is_final_result=True,
+            parents=["J10"],
+            inputs={"particles": [_conn("J10", "particles")]},
+            outputs={"particles": _out("particle", 60000), "volume": _out("volume", 1, lss={"fsc_info_best": _make_fsc_info()})},
+        ),
+    ]
+    fake_proj = SimpleNamespace(
+        uid="P88",
+        title="Two Stage Test",
+        dir="/mnt/storage/cryo_projects/P88",
+        model=SimpleNamespace(description="", project_dir="/mnt/storage/cryo_projects/P88", project_params_pdef={}),
+        find_jobs=lambda: list(jobs),
+        find_workspaces=lambda: [SimpleNamespace(uid="W1", title="Main", model=SimpleNamespace(description="", groups=[]))],
+    )
+    fake_cs = SimpleNamespace(
+        find_project=lambda _p: fake_proj,
+        download_asset=lambda *a, **kw: None,
+        api=SimpleNamespace(
+            jobs=SimpleNamespace(get_event_logs=lambda *a, **kw: []),
+            projects=SimpleNamespace(get_job_register=lambda _p: {"specs": []}),
+        ),
+    )
+    monkeypatch.setattr("csctl.export.connect_cryosparc", lambda *a, **kw: fake_cs)
+    cfg = CsctlConfig(instance=InstanceConfig(base_url="http://localhost:39000"))
+
+    data = export_project(cfg, "P88", final_jobs=["J11"], include_siblings=True, include_logs=False)
+    pf = data["paper_summary"]["particles_funnel"]
+
+    assert pf["bootstrap_picked"] == [
+        {"job": "J3", "type": "blob_picker_gpu", "count": 150000, "micrographs": 100}
+    ]
+    assert pf["bootstrap_extracted"] == [
+        {"job": "J4", "particles": 120000, "box_size_pix": 96, "psize_A": 2.55, "micrographs": 100}
+    ]
+    # Main-lineage J7 chosen over sibling J8
+    assert pf["initial_picked"] == {
+        "job": "J7",
+        "type": "template_picker_gpu",
+        "count": 1250000,
+        "micrographs": 1000,
+    }
+    assert pf["initial_extracted"] == {
+        "job": "J9",
+        "particles": 1050000,
+        "box_size_pix": 96,
+        "psize_A": 2.55,
+        "micrographs": 1000,
+    }
+    assert pf["reextracted"] == [
+        {"job": "J10", "particles": 200000, "box_size_pix": 336, "psize_A": 0.85, "micrographs": 995}
+    ]
+
+    md = format_export_markdown(data)
+    assert "| Template/bootstrap picked (J3, `blob_picker_gpu`) | 150,000 (100 micrographs) |" in md
+    assert "| Initial picked (J7, `template_picker_gpu`) | 1,250,000 (1,000 micrographs) |" in md
+    assert "| Initial extracted (J9) | 1,050,000 (box 96 px, 2.55 A/px) |" in md
+    assert "| Re-extracted (J10) | 200,000 (box 336 px, 0.85 A/px) |" in md

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
 import shlex
 import subprocess
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 from cryosparc.tools import CryoSPARC
@@ -12,6 +16,138 @@ from cryosparc.tools import CryoSPARC
 from csctl.config import InstanceConfig, LaneConfig
 
 T = TypeVar("T")
+
+DEFAULT_LOGIN_DAYS = 365
+MAX_LOGIN_SECONDS = 365 * 86400  # 31_536_000 (CryoSPARC v5 API maximum)
+DEFAULT_AUTH_WARN_DAYS = 7.0
+
+
+def resolve_login_expires(days: float | None = None, expires: int | None = None) -> int:
+    """Resolve CryoSPARC login token lifetime in seconds (default 365 days, max 365 days)."""
+    if days is not None and expires is not None:
+        raise ValueError("Cannot specify both --days and --expires.")
+    if expires is not None:
+        secs = int(expires)
+        if not (1 <= secs <= MAX_LOGIN_SECONDS):
+            raise ValueError(
+                f"Invalid --expires value {secs}: must be between 1 and {MAX_LOGIN_SECONDS} seconds (365 days max)."
+            )
+        return secs
+    d = float(DEFAULT_LOGIN_DAYS if days is None else days)
+    secs = int(round(d * 86400))
+    if not (1 <= secs <= MAX_LOGIN_SECONDS):
+        raise ValueError(
+            f"Invalid --days value {d:g}: must result in between 1 and {MAX_LOGIN_SECONDS} seconds ({DEFAULT_LOGIN_DAYS} days max)."
+        )
+    return secs
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def inspect_auth_session(
+    cfg: InstanceConfig,
+    *,
+    auth_path: Path | None = None,
+    now: datetime | None = None,
+    warn_days: float = DEFAULT_AUTH_WARN_DAYS,
+) -> dict[str, Any]:
+    """Inspect auth source and cached token expiry without reading or exposing tokens/emails."""
+    base_res = {
+        "has_session": False,
+        "expired": False,
+        "expires_at": None,
+        "days_remaining": None,
+        "expiring_soon": False,
+        "warn_days": warn_days,
+    }
+    if cfg.email and cfg.password:
+        return {"source": "config_password", **base_res, "has_session": True}
+    if os.environ.get("CRYOSPARC_EMAIL") and os.environ.get("CRYOSPARC_PASSWORD"):
+        return {"source": "env_password", **base_res, "has_session": True}
+
+    path = auth_path
+    if path is None:
+        try:
+            from cryosparc.auth import get_default_auth_config_path
+
+            path = get_default_auth_config_path()
+        except Exception:
+            path = None
+
+    if path is not None and path.exists():
+        try:
+            raw_data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            raw_data = None
+        if isinstance(raw_data, dict):
+            base_url = cfg.base_url.strip()
+            user_map: Any = raw_data.get(base_url)
+            if not isinstance(user_map, dict):
+                norm_url = base_url.rstrip("/")
+                for k, v in raw_data.items():
+                    if isinstance(k, str) and k.rstrip("/") == norm_url and isinstance(v, dict):
+                        user_map = v
+                        break
+            if isinstance(user_map, dict) and user_map:
+                if cfg.email:
+                    entries = [user_map[cfg.email]] if cfg.email in user_map else []
+                else:
+                    entries = list(user_map.values())
+                now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+                valid_dt: datetime | None = None
+                latest_expired_dt: datetime | None = None
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    # Only inspect expiration timestamp; never read access_token or user email.
+                    exp_dt = _parse_iso_utc(entry.get("expires"))
+                    if exp_dt is None:
+                        continue
+                    if (exp_dt - now_utc).total_seconds() > 0:
+                        valid_dt = exp_dt
+                        break
+                    if latest_expired_dt is None or exp_dt > latest_expired_dt:
+                        latest_expired_dt = exp_dt
+                chosen_dt = valid_dt or latest_expired_dt
+                if chosen_dt is not None:
+                    remaining_s = (chosen_dt - now_utc).total_seconds()
+                    if remaining_s <= 0:
+                        return {
+                            "source": "cached_token",
+                            "has_session": False,
+                            "expired": True,
+                            "expires_at": chosen_dt.isoformat(),
+                            "days_remaining": 0.0,
+                            "expiring_soon": True,
+                            "warn_days": warn_days,
+                        }
+                    days_rem = round(remaining_s / 86400.0, 1)
+                    return {
+                        "source": "cached_token",
+                        "has_session": True,
+                        "expired": False,
+                        "expires_at": chosen_dt.isoformat(),
+                        "days_remaining": days_rem,
+                        "expiring_soon": days_rem <= warn_days,
+                        "warn_days": warn_days,
+                    }
+
+    if cfg.license:
+        return {"source": "config_license", **base_res, "has_session": True}
+    return {"source": "none", **base_res}
 
 
 def connect_cryosparc(cfg: InstanceConfig, *, timeout: int | None = None) -> CryoSPARC:

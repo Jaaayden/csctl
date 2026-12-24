@@ -56,7 +56,7 @@ csctl --version
 
 ### 2. Authenticate
 
-Cache your CryoSPARC session using the native `cryosparc-tools` login flow (no plaintext password needed in `config.toml`):
+Cache your CryoSPARC session using the native `cryosparc-tools` login flow (defaults to 365 days; override with `--days`, no plaintext password needed in `config.toml`):
 
 ```bash
 csctl login --url http://cryosparc.example.local:39000
@@ -88,7 +88,7 @@ csctl login --url http://cryosparc.example.local:39000
 
 | Category | Examples |
 | :--- | :--- |
-| Setup & health | `csctl init` / `csctl login` / `csctl doctor` / `csctl gpu [--data-path /path]` |
+| Setup & health | `csctl init` / `csctl login [--days 365]` / `csctl doctor` (shows token expiry) / `csctl gpu [--data-path /path]` |
 | Projects & workspaces | `csctl projects list` / `csctl projects create --parent-path /data --title Demo` / `csctl workspaces list P1` / `csctl workspaces create P1 --title Work` |
 | Jobs (inspect & lifecycle) | `csctl job info P1 J5` / `csctl job logs P1 J5 [--raw] [--tail 50]` / `csctl job types [--category reconstruction]` / `csctl job spec homo_abinit` / `csctl job {kill,clear,restart,clone,clone-chain,queue,set-final,clear-intermediate,apply-blueprint} ... --dry-run` |
 | Workflows & blueprints | `csctl workflows list` / `csctl blueprints list [--job-type class_2D_new]` |

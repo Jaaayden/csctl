@@ -56,7 +56,7 @@ csctl --version
 
 ### 2. 登录认证
 
-使用 `cryosparc-tools` 原生登录缓存会话（无需在 `config.toml` 保存明文密码）：
+使用 `cryosparc-tools` 原生登录缓存会话（默认有效期 365 天，可用 `--days` 调整，无需在 `config.toml` 保存明文密码）：
 
 ```bash
 csctl login --url http://cryosparc.example.local:39000
@@ -88,7 +88,7 @@ csctl login --url http://cryosparc.example.local:39000
 
 | 类别 | 示例 |
 | :--- | :--- |
-| 初始化与自检 | `csctl init` / `csctl login` / `csctl doctor` / `csctl gpu [--data-path /path]` |
+| 初始化与自检 | `csctl init` / `csctl login [--days 365]` / `csctl doctor`（显示 token 剩余天数） / `csctl gpu [--data-path /path]` |
 | 项目与工作区 | `csctl projects list` / `csctl projects create --parent-path /data --title Demo` / `csctl workspaces list P1` / `csctl workspaces create P1 --title Work` |
 | 任务详情与生命周期 | `csctl job info P1 J5` / `csctl job logs P1 J5 [--raw] [--tail 50]` / `csctl job types [--category reconstruction]` / `csctl job spec homo_abinit` / `csctl job {kill,clear,restart,clone,clone-chain,queue,set-final,clear-intermediate,apply-blueprint} ... --dry-run` |
 | 工作流与蓝图 | `csctl workflows list` / `csctl blueprints list [--job-type class_2D_new]` |
