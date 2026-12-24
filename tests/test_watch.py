@@ -323,3 +323,46 @@ def test_serialize_run_error_in_watch_and_state(tmp_path, monkeypatch, capsys):
         {"message": "Removed 10 edge particles", "warning": True},
         {"message": "Minor warn", "warning": True},
     ]
+
+
+def test_extract_job_progress_tracks_in_place_progress_bar():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from csctl.watch import extract_job_progress
+
+    t_old = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+    t_new = datetime(2026, 1, 1, 11, 5, 0, tzinfo=timezone.utc)
+    # Progress bar sits at index 0 and is updated in-place; >20 later events follow.
+    events = [
+        SimpleNamespace(
+            text="Movies processed:\n[▇▇▇---] 2515/5939 (42%)",
+            created_at=t_old,
+            updated_at=t_new,
+        )
+    ] + [
+        SimpleNamespace(text=f"Example plot {i}", created_at=t_old, updated_at=t_old)
+        for i in range(25)
+    ]
+    job = SimpleNamespace(
+        uid="J94",
+        type="reference_motion_correction",
+        status="running",
+        refresh=lambda: None,
+        model=SimpleNamespace(
+            title="RBMC",
+            queued_to_lane="laneA",
+            started_at=t_old,
+            completed_at=None,
+            completed_count=0,
+            progress=None,
+            output_result_groups=[],
+            errors_run=[],
+            build_errors=[],
+        ),
+    )
+    cs = SimpleNamespace(api=SimpleNamespace(jobs=SimpleNamespace(get_event_logs=lambda _p, _j: events)))
+    info = extract_job_progress(cs, "P1", job, fetch_tail=True)
+    assert info["done"] == 2515
+    assert info["total"] == 5939
+    assert info["last_event_ts"] == t_new.isoformat()
+    assert "2515/5939" in info["last_msg"]

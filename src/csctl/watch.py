@@ -22,6 +22,7 @@ _TERMINAL_BAD = {"failed", "killed"}
 _ACTIVE_STATES = {"building", "queued", "launched", "started", "running"}
 
 _PROGRESS_PATTERNS = [
+    re.compile(r"\]\s*(\d+)\s*/\s*(\d+)\s*\(\d+%\)"),
     re.compile(r"(?:Processed|Completed|Extracted|Aligned|Estimated|Denoised|Picked)\s+(\d+)\s+(?:of|/)\s+(\d+)", re.I),
     re.compile(r"\[(\d+)\s*/\s*(\d+)\]"),
     re.compile(r"Iteration\s+(\d+)\s*(?:of|/)\s*(\d+)", re.I),
@@ -61,14 +62,14 @@ def parse_progress_from_logs(texts: list[str]) -> tuple[int | None, int | None, 
             continue
         if not summary:
             summary = s[:120]
-        for pat in _PROGRESS_PATTERNS[:3]:
+        for pat in _PROGRESS_PATTERNS[:4]:
             m = pat.search(s)
             if m:
                 try:
                     return int(m.group(1)), int(m.group(2)), s[:120]
                 except ValueError:
                     pass
-        m_iter = _PROGRESS_PATTERNS[3].search(s)
+        m_iter = _PROGRESS_PATTERNS[4].search(s)
         if m_iter and done is None:
             try:
                 done = int(m_iter.group(1))
@@ -113,21 +114,40 @@ def extract_job_progress(cs: Any, project_uid: str, job: Any, *, fetch_tail: boo
         pass
 
     tail_lines: list[str] = []
+    progress_lines: list[tuple[str, str]] = []
     last_ev_ts = ""
     if fetch_tail:
         try:
-            events = cs.api.jobs.get_event_logs(project_uid, job.uid, checkpoint=-1)
+            events = list(cs.api.jobs.get_event_logs(project_uid, job.uid))
+            latest_ts = ""
+            for ev in events:
+                txt = getattr(ev, "text", None)
+                clean = str(txt).strip().replace("\n", " | ") if txt else ""
+                ts_raw = getattr(ev, "updated_at", None) or getattr(ev, "created_at", None)
+                ts_iso = _iso(ts_raw)
+                if ts_iso and ts_iso >= latest_ts:
+                    latest_ts = ts_iso
+                if clean and any(p.search(clean) for p in _PROGRESS_PATTERNS[:5]):
+                    progress_lines.append((ts_iso, clean))
             for ev in events[-20:]:
                 txt = getattr(ev, "text", None)
                 if txt:
                     tail_lines.append(str(txt).strip().replace("\n", " | "))
-                cat = getattr(ev, "created_at", None)
-                if cat is not None:
-                    last_ev_ts = _iso(cat)
+            last_ev_ts = latest_ts
         except Exception:
             pass
 
     done, total, last_msg = parse_progress_from_logs(tail_lines)
+    if done is None and progress_lines:
+        # CryoSPARC updates progress bars in-place on earlier events (e.g. RBMC).
+        # Pick the most recently updated progress event (tie-break by event order).
+        best_idx = max(
+            range(len(progress_lines)),
+            key=lambda i: (progress_lines[i][0], i),
+        )
+        p_done, p_total, p_msg = parse_progress_from_logs([progress_lines[best_idx][1]])
+        if p_done is not None:
+            done, total, last_msg = p_done, p_total, p_msg
     completed_count = getattr(m, "completed_count", None)
     if done is None and isinstance(completed_count, int) and completed_count > 0:
         done = completed_count
