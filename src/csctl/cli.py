@@ -12,6 +12,7 @@ from csctl import __version__
 from csctl.client import connect_cryosparc, resolve_remote_python, ssh_run
 from csctl.config import ConfigError, init_config, load_config, mask_secret, mask_url
 from csctl.evaluate import compare_nu, eval_abinit, format_nu_comparison
+from csctl.export import export_project, format_export_markdown
 from csctl.gpu import format_cluster_text, inspect_cluster, query_lane_gpu, query_lane_gpu_via_api
 from csctl.interactive import curate_apply, curate_summary, inspect_apply, inspect_summary
 from csctl.jobs import (
@@ -587,6 +588,54 @@ def _cmd_blueprints(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_export(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    ws_list = [x.strip() for x in args.workspace.split(",") if x.strip()] if args.workspace else None
+    final_list = [x.strip() for x in args.final.split(",") if x.strip()] if args.final else None
+    fig_jobs = [x.strip() for x in args.figures_jobs.split(",") if x.strip()] if args.figures_jobs else None
+    data = export_project(
+        cfg,
+        args.project,
+        workspaces=ws_list,
+        final_jobs=final_list,
+        final_only=args.final_only,
+        include_siblings=args.include_siblings,
+        all_statuses=args.all_statuses,
+        include_fsc=not args.no_fsc,
+        include_logs=not args.no_logs,
+        figures_dir=args.figures_dir,
+        figures_jobs=fig_jobs,
+        redact_paths=args.redact_paths,
+    )
+    use_json = bool(
+        args.json
+        or args.format == "json"
+        or (args.format is None and args.out and args.out.lower().endswith(".json"))
+    )
+    rendered = json.dumps(data, ensure_ascii=False, indent=2) if use_json else format_export_markdown(data)
+    if args.out:
+        out_path = Path(args.out).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered + "\n", encoding="utf-8")
+        summary = {
+            "written": str(out_path),
+            "format": "json" if use_json else "md",
+            "project": data["project"]["uid"],
+            "jobs": data["selection"]["exported_jobs"],
+            "final_maps": len(data["paper_summary"]["final_maps"]),
+            "figures": len(data["figures"]),
+        }
+        _print_out(
+            summary,
+            args.json,
+            f"Exported {summary['project']} ({summary['jobs']} jobs, {summary['final_maps']} final maps, "
+            f"{summary['figures']} figures) -> {summary['written']}",
+        )
+    else:
+        print(rendered)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="csctl", description="Cross-platform CryoSPARC v5.1 CLI toolkit.")
     p.add_argument("--version", action="version", version=f"csctl {__version__}")
@@ -963,6 +1012,23 @@ def build_parser() -> argparse.ArgumentParser:
     se_nu.add_argument("project")
     se_nu.add_argument("jobs", help="Comma-separated NU/Local Refinement job UIDs")
     se_nu.set_defaults(func=_cmd_eval)
+
+    # export
+    s_ex = sub.add_parser("export", help="Read-only project/workspace exporter for methodology & paper reporting")
+    s_ex.add_argument("project")
+    s_ex.add_argument("--workspace", default=None, help="Comma-separated workspace UIDs (e.g. W1,W2)")
+    s_ex.add_argument("--final", default=None, help="Comma-separated target final job UIDs (e.g. J100,J120)")
+    s_ex.add_argument("--final-only", action="store_true", help="Trace lineage from jobs marked is_final_result=True")
+    s_ex.add_argument("--include-siblings", action="store_true", help="Include 1-hop sibling comparison branches")
+    s_ex.add_argument("--all-statuses", action="store_true", help="Include failed/killed/cleared jobs")
+    s_ex.add_argument("--no-fsc", action="store_true", help="Skip FSC extraction on refinement jobs")
+    s_ex.add_argument("--no-logs", action="store_true", help="Skip targeted event-log parsing (local_res, inspect, RBMC h1/h2/h3)")
+    s_ex.add_argument("--figures-dir", default=None, help="Download publication plots (PDF/PNG/TXT) via CryoSPARC API")
+    s_ex.add_argument("--figures-jobs", default=None, help="Comma-separated job UIDs to download plots for")
+    s_ex.add_argument("--redact-paths", action="store_true", help="Redact absolute paths while preserving basenames/globs")
+    s_ex.add_argument("--format", choices=["md", "json"], default=None, help="Output format (default: md, or json when --out *.json)")
+    s_ex.add_argument("--out", default=None, help="Write export output to a file path")
+    s_ex.set_defaults(func=_cmd_export)
 
     return p
 

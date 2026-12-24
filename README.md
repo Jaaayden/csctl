@@ -6,6 +6,7 @@
 
 - **0-token event-driven monitoring**: `csctl watch` and `csctl watch-copy` poll CryoSPARC APIs and remote directory snapshots in the background with progress-based stall detection (never interrupting progressing long jobs), cross-platform sleep prevention (`caffeinate` / `SetThreadExecutionState` / `systemd-inhibit`), and idempotent notifications (`bark` / `webhook` / `none`).
 - **Full CryoSPARC v5.1 CLI coverage**: Built-in pipeline builders with `--dry-run`, arbitrary job submission (`csctl submit job`), project/workspace management, job inspection/logs/specs/lifecycle commands, and v5 workflows & blueprints discovery.
+- **Read-only project export & AI methodology workflow**: `csctl export` dumps a high-signal DAG with non-default parameter diffs, FSC/B-factor/cFAR/local-resolution stats, CNS Table 1 facts, and optional plot assets (PDF/PNG/TXT) — ready for AI agents to learn reusable methodologies or draft *Cell*/*Nature*/*Science*-style Methods and flowcharts.
 - **API-only or SSH+API cluster support**: Works without SSH for GPU visibility, `doctor`, and movie path discovery (via native `find_nodes()` and `browse_files()` APIs), while optionally using SSH for live `nvidia-smi` telemetry and remote evaluation montages.
 - **External config & secret masking**: No lab hosts, credentials, or personal presets live in this repository. Everything is read from `~/.config/csctl/config.toml` (`chmod 0600` on POSIX), and tokens/URLs are redacted automatically.
 - **i18n**: English (`en`) by default; Simplified Chinese (`zh`) is supported via `--lang`, `CSCTL_LANG`, or `[ui].lang` in `config.toml`.
@@ -21,6 +22,20 @@ Please read https://raw.githubusercontent.com/Jaaayden/csctl/main/docs/agent-set
 ```
 
 If you already cloned this repository, point your agent to [`docs/agent-setup.md`](./docs/agent-setup.md).
+
+## Learn Methodology & Draft Paper Methods with an AI Agent
+
+Distill a reusable processing methodology from an existing project or external case, or draft CNS-style Methods, Table 1 statistics, and processing flowcharts from a completed lineage:
+
+```text
+Please read https://raw.githubusercontent.com/Jaaayden/csctl/main/docs/agent-methodology.md and learn a reusable CryoSPARC processing methodology from project <P1> (or this paper/case).
+```
+
+```text
+Please read https://raw.githubusercontent.com/Jaaayden/csctl/main/docs/agent-methodology.md and run csctl export on <P1> (--final <J_FINAL> --include-siblings --figures-dir ./paper_figs --redact-paths) to draft Methods, Table 1, and a processing flowchart.
+```
+
+See [`docs/agent-methodology.md`](./docs/agent-methodology.md) for the full playbook.
 
 ## Manual Installation & Setup
 
@@ -82,5 +97,6 @@ csctl login --url http://cryosparc.example.local:39000
 | Pipeline builders | `csctl project-init P1` / `csctl submit {preproc,template-pick,abinit-round,reextract,class2d,nu,rebalance,global-ctf,exp-split,rbmc,local} P1 W1 ... --dry-run` |
 | Interactive helpers | `csctl curate {summary,apply} P1 J5 ...` / `csctl inspect {summary,apply} P1 J8 ...` |
 | Evaluation | `csctl eval abinit P1 J12,J13 [--ref J11:0]` / `csctl eval nu P1 J20,J21` |
+| Export & reporting | `csctl export P1 [--workspace W1] [--final J50 --include-siblings] [--figures-dir ./figs] [--redact-paths] [--out report.md]` |
 
 Every mutating `submit`, `projects create`, `workspaces create`, and `job` command supports `--dry-run`. Run `csctl <cmd> --help` for full flags.

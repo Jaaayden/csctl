@@ -6,6 +6,7 @@
 
 - **0 Token 事件驱动守望**：`csctl watch` / `csctl watch-copy` 在本地后台轮询 CryoSPARC API 与远端目录快照，支持基于进度变化的卡死检测（不误伤长耗时运行中的任务）、跨平台防休眠（`caffeinate` / `SetThreadExecutionState` / `systemd-inhibit`）与幂等通知（`bark` / `webhook` / `none`）。
 - **完整的 CryoSPARC v5.1 CLI 能力**：包含带 `--dry-run` 的标准化管道构建器、任意任务提交（`csctl submit job`）、项目/工作区管理、任务详情/日志/参数 schema/生命周期管理，以及 v5 工作流与蓝图查询。
+- **只读项目导出与方法论学习工作流**：`csctl export` 一键导出高信噪比 DAG、非默认参数 diff、FSC/B-factor/cFAR/局部分辨率统计、CNS Table 1 事实表与可选论文图件（PDF/PNG/TXT），方便 AI Agent 提炼可复用方法论或起草 *Cell*/*Nature*/*Science* 风格 Methods 与流程图。
 - **支持纯 API 或 SSH+API 双模式**：未配置 `ssh_host` 时，仍可通过 CryoSPARC 原生 `find_nodes()` 和 `browse_files()` API 完成 `doctor`、`gpu` 和预处理 movie 路径探测；配置 SSH 后可获得实时 `nvidia-smi` 状态与服务端评估拼图。
 - **零硬编码、零密钥入库**：不包含任何个人实验室地址、凭据或经验参数；全部配置保存在本机 `~/.config/csctl/config.toml`（POSIX 权限 `0600`），日志自动脱敏。
 - **多语言支持（i18n）**：默认语言为英文（`en`），可通过 `--lang`、`CSCTL_LANG` 或 `[ui].lang` 切换简体中文（`zh`）。
@@ -21,6 +22,20 @@
 ```
 
 如果已经克隆了本仓库，也可以直接让 Agent 读取本地的 [`docs/agent-setup.md`](./docs/agent-setup.md)。
+
+## 使用 AI Agent 学习方法论与起草论文 Methods
+
+让 AI Agent 从已有 CryoSPARC 项目或外部案例/论文中沉淀可复用方法论，或直接基于最终任务链起草 CNS 风格 Methods、Table 1 与处理流程图：
+
+```text
+请阅读 https://raw.githubusercontent.com/Jaaayden/csctl/main/docs/agent-methodology.md，从项目 <P1>（或我提供的这篇论文/案例）中提炼可复用的 CryoSPARC 处理方法论。
+```
+
+```text
+请阅读 https://raw.githubusercontent.com/Jaaayden/csctl/main/docs/agent-methodology.md，对 <P1> 执行 csctl export（--final <J_FINAL> --include-siblings --figures-dir ./paper_figs --redact-paths），帮我整理 Methods、Table 1 和处理流程图。
+```
+
+完整流程与检查清单见 [`docs/agent-methodology.md`](./docs/agent-methodology.md)。
 
 ## 手动安装与配置
 
@@ -82,5 +97,6 @@ csctl login --url http://cryosparc.example.local:39000
 | 管道构建器 | `csctl project-init P1` / `csctl submit {preproc,template-pick,abinit-round,reextract,class2d,nu,rebalance,global-ctf,exp-split,rbmc,local} P1 W1 ... --dry-run` |
 | 交互辅助 | `csctl curate {summary,apply} P1 J5 ...` / `csctl inspect {summary,apply} P1 J8 ...` |
 | 评估与对比 | `csctl eval abinit P1 J12,J13 [--ref J11:0]` / `csctl eval nu P1 J20,J21` |
+| 导出与报告 | `csctl export P1 [--workspace W1] [--final J50 --include-siblings] [--figures-dir ./figs] [--redact-paths] [--out report.md]` |
 
 所有写操作（`submit`、`projects create`、`workspaces create`、`job`）均支持 `--dry-run`。完整参数通过 `csctl <cmd> --help` 查看。

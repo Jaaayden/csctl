@@ -35,6 +35,7 @@ Prefer `csctl` subcommands over ad-hoc inline Python scripts. All instance URLs,
 - Pipeline builders (all support `--dry-run`): `csctl project-init <P>`, `csctl submit {preproc,template-pick,abinit-round,reextract,class2d,nu,rebalance,global-ctf,exp-split,rbmc,local} <P> <W> ...`
 - Interactive helpers: `csctl curate {summary,apply} <P> <J> ...`, `csctl inspect {summary,apply} <P> <J> ...`
 - Evaluation: `csctl eval abinit <P> <J1,J2,...> [--ref <J:class|P:J:class>] [--out-dir <dir>]`, `csctl eval nu <P> <J1,J2,...>`
+- Read-only export & reporting: `csctl export <P> [--workspace <W>] [--final <J1,J2>] [--final-only] [--include-siblings] [--figures-dir <dir>] [--redact-paths] [--format md|json] [--out <file>]` (see `docs/agent-methodology.md` for distilling reusable methodologies and drafting CNS-style Methods / Table 1 / flowcharts)
 - Notifications: `csctl notify --title <T> --body <B>`
 
 ## 5. Safety & Privacy
