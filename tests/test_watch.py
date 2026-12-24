@@ -257,3 +257,69 @@ def test_watch_copy_unlimited_net_retry_recovers(monkeypatch, capsys) -> None:
     out = capsys.readouterr().out
     assert "reconnected after 14 errors" in out
     assert json.loads(out.strip().splitlines()[-1])["reason"] == "completed_exact"
+
+
+def test_serialize_run_error_in_watch_and_state(tmp_path, monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+    from csctl.watch import run_watch
+
+    class FakeRunError:
+        def __init__(self, message: str, warning: bool = False):
+            self.message = message
+            self.warning = warning
+
+        def model_dump(self, mode: str = "json"):
+            return {"message": self.message, "warning": self.warning}
+
+    class FakePlainError:
+        def __init__(self, message: str, warning: bool = False):
+            self.message = message
+            self.warning = warning
+
+    from csctl.config import InstanceConfig
+    cfg = CsctlConfig(instance=InstanceConfig(base_url="http://127.0.0.1:39000"))
+    m_run = SimpleNamespace(
+        title="RBMC",
+        queued_to_lane="laneA",
+        started_at=None,
+        completed_at=None,
+        completed_count=0,
+        progress=None,
+        output_result_groups=[],
+        errors_run=[FakeRunError("Removed 10 edge particles", warning=True), FakePlainError("Minor warn", warning=True)],
+        build_errors=[],
+    )
+    m_done = SimpleNamespace(**{**m_run.__dict__})
+    jobs = [
+        SimpleNamespace(uid="J1", type="reference_motion_correction", status="running", model=m_run, refresh=lambda: None),
+        SimpleNamespace(uid="J1", type="reference_motion_correction", status="completed", model=m_done, refresh=lambda: None),
+    ]
+    calls = {"i": 0}
+
+    def fake_connect(_cfg, timeout=None):
+        def find_job(_j):
+            idx = min(calls["i"], len(jobs) - 1)
+            calls["i"] += 1
+            return jobs[idx]
+
+        return SimpleNamespace(
+            find_project=lambda _p: SimpleNamespace(find_job=find_job),
+            api=SimpleNamespace(jobs=SimpleNamespace(get_event_logs=lambda _p, _j: [])),
+        )
+
+    monkeypatch.setattr("csctl.state.default_state_dir", lambda: tmp_path)
+    monkeypatch.setattr("csctl.watch.connect_cryosparc", fake_connect)
+    monkeypatch.setattr("csctl.watch.time.sleep", lambda _s: None)
+    status_md = tmp_path / "status.md"
+    rc = run_watch(cfg, "P1", ["J1"], poll_interval=1, status_md_path=status_md, no_awake=True, bark_done=False)
+    assert rc == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out.strip().splitlines()[-1])
+    assert payload["reason"] == "all_completed"
+    state_json = json.loads((tmp_path / "P1_state.json").read_text(encoding="utf-8"))
+    errs = state_json["last_jobs"]["J1"]["errors_run"]
+    assert errs == [
+        {"message": "Removed 10 edge particles", "warning": True},
+        {"message": "Minor warn", "warning": True},
+    ]

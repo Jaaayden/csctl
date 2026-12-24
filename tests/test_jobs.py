@@ -152,3 +152,47 @@ def test_job_info_logs_specs_workflows_blueprints(monkeypatch) -> None:
 
     bps = list_blueprints(cfg, job_type="homo_abinit")
     assert bps["count"] == 1 and bps["blueprints"][0]["id"] == "bp1"
+
+
+def test_job_info_serializes_run_errors(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from csctl.config import CsctlConfig, InstanceConfig
+    from csctl.jobs import job_info
+
+    class FakeRunError:
+        def __init__(self, message: str, warning: bool = False):
+            self.message = message
+            self.warning = warning
+
+        def model_dump(self, mode: str = "json"):
+            return {"message": self.message, "warning": self.warning}
+
+    cfg = CsctlConfig(instance=InstanceConfig(base_url="http://127.0.0.1:39000"))
+    fake_model = SimpleNamespace(
+        title="RBMC",
+        queued_to_lane="laneA",
+        queued_to_hostname="hostA",
+        resources_allocated=None,
+        started_at=None,
+        completed_at=None,
+        is_final_result=False,
+        job_dir_size_bytes=0,
+        intermediate_size_bytes=0,
+        input_slot_groups=[],
+        output_result_groups=[],
+        params_spec={},
+        parents=[],
+        children=[],
+        errors_run=[FakeRunError("Removing 40 particles", warning=True)],
+        build_errors=[],
+    )
+    fake_job = SimpleNamespace(uid="J99", type="reference_motion_correction", status="running", model=fake_model)
+    monkeypatch.setattr(
+        "csctl.jobs.connect_cryosparc",
+        lambda _cfg: SimpleNamespace(find_job=lambda _p, _j: fake_job),
+    )
+    info = job_info(cfg, "P1", "J99")
+    encoded = json.dumps(info)
+    assert '"Removing 40 particles"' in encoded
+    assert info["errors_run"] == [{"message": "Removing 40 particles", "warning": True}]

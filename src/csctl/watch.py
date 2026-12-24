@@ -30,6 +30,26 @@ _PROGRESS_PATTERNS = [
 ]
 
 
+def serialize_error_list(items: Any) -> list[Any]:
+    """Convert CryoSPARC RunError / model objects into JSON-serializable values."""
+    out: list[Any] = []
+    for item in items or []:
+        if isinstance(item, (str, int, float, bool)) or item is None:
+            out.append(item)
+        elif hasattr(item, "model_dump"):
+            out.append(item.model_dump(mode="json"))
+        elif isinstance(item, dict):
+            out.append({str(k): v for k, v in item.items()})
+        elif hasattr(item, "message"):
+            entry: dict[str, Any] = {"message": str(getattr(item, "message", ""))}
+            if hasattr(item, "warning"):
+                entry["warning"] = bool(getattr(item, "warning", False))
+            out.append(entry)
+        else:
+            out.append(str(item))
+    return out
+
+
 def parse_progress_from_logs(texts: list[str]) -> tuple[int | None, int | None, str]:
     """Extract (done, total, summary) from recent CryoSPARC event log lines."""
     done: int | None = None
@@ -139,8 +159,8 @@ def extract_job_progress(cs: Any, project_uid: str, job: Any, *, fetch_tail: boo
         "last_msg": last_msg,
         "tail_lines": tail_lines[-8:],
         "outputs": outs,
-        "errors_run": list(getattr(m, "errors_run", None) or []),
-        "build_errors": list(getattr(m, "build_errors", None) or []),
+        "errors_run": serialize_error_list(getattr(m, "errors_run", None)),
+        "build_errors": serialize_error_list(getattr(m, "build_errors", None)),
     }
 
 
@@ -197,9 +217,9 @@ def _render_status_md(project_uid: str, workspace_uid: str | None, rows: list[di
 
 def _output_result(payload: dict[str, Any], as_json: bool = True) -> None:
     if as_json:
-        print(json.dumps(payload, ensure_ascii=False), flush=True)
+        print(json.dumps(payload, ensure_ascii=False, default=str), flush=True)
     else:
-        print(f"RESULT: {payload.get('reason')} | {json.dumps(payload, ensure_ascii=False)}", flush=True)
+        print(f"RESULT: {payload.get('reason')} | {json.dumps(payload, ensure_ascii=False, default=str)}", flush=True)
 
 
 def _net_retry_delay(consec_errors: int, interval: int, unlimited: bool) -> float:

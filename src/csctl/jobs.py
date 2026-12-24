@@ -8,7 +8,7 @@ from typing import Any
 from csctl.client import connect_cryosparc, resolve_lane_target
 from csctl.config import CsctlConfig
 from csctl.pipelines import _check_lane_allowed
-from csctl.watch import format_duration
+from csctl.watch import format_duration, serialize_error_list
 
 
 def _iso(val: Any) -> str:
@@ -204,8 +204,8 @@ def job_info(cfg: CsctlConfig, project_uid: str, job_uid: str) -> dict[str, Any]
         "params": params,
         "ancestors": ancestors,
         "descendants": descendants,
-        "errors_run": list(getattr(m, "errors_run", None) or []),
-        "build_errors": list(getattr(m, "build_errors", None) or []),
+        "errors_run": serialize_error_list(getattr(m, "errors_run", None)),
+        "build_errors": serialize_error_list(getattr(m, "build_errors", None)),
     }
 
 

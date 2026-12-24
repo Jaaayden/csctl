@@ -67,7 +67,7 @@ class ProjectStateStore:
         self.data["updated_at"] = utc_now_iso()
         _atomic_write_text(
             self.state_path,
-            json.dumps(self.data, ensure_ascii=False, indent=2) + "\n",
+            json.dumps(self.data, ensure_ascii=False, indent=2, default=str) + "\n",
         )
 
     def event_key(self, job_uid: str, status: str) -> str:
