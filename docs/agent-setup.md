@@ -1,6 +1,6 @@
 # `csctl` Interactive Setup Guide for AI Agents
 
-This playbook instructs an AI agent (Antigravity, Codex, Claude Code, Cursor, etc.) on how to install, authenticate, configure, and verify [`csctl`](https://github.com/Jaaayden/csctl) for a new user in **one smooth pass**.
+This playbook instructs an AI agent (Antigravity, Codex, Cursor, etc.) on how to install, authenticate, configure, and verify [`csctl`](https://github.com/Jaaayden/csctl) for a new user in **one smooth pass**.
 
 ## Agent Rules
 
@@ -201,7 +201,6 @@ After verification succeeds, briefly ask if the user wants either of these:
    - Common destinations:
      - Antigravity: `~/.gemini/config/skills/cryosparc-csctl/SKILL.md`
      - Codex: `~/.codex/skills/cryosparc-csctl/SKILL.md`
-     - Claude Code: `~/.claude/skills/cryosparc-csctl/SKILL.md`
 2. **Back up & sync `config.toml` across machines:**
    - Store `config.toml` in the user's own **private** dotfiles/config repository (never in the public `csctl` repo) and symlink it to `~/.config/csctl/config.toml` (`chmod 0600`).
    - Keep `~/.config/csctl/state/` local to each machine (do not commit runtime state).

@@ -1,6 +1,6 @@
 # `csctl` Methodology Learning & Paper Methods Playbook for AI Agents
 
-This playbook instructs an AI agent (Antigravity, Codex, Claude Code, Cursor, etc.) on how to use [`csctl`](https://github.com/Jaaayden/csctl) to:
+This playbook instructs an AI agent (Antigravity, Codex, Cursor, etc.) on how to use [`csctl`](https://github.com/Jaaayden/csctl) to:
 
 1. **Mode A** — Learn a reusable CryoSPARC processing methodology from an existing project or workspace.
 2. **Mode B** — Learn a processing methodology from an external case (paper Methods, CryoSPARC tutorial, notes, or SOP).
@@ -63,7 +63,7 @@ Ask the user to confirm which items to save and where to write the rule file.
 After confirmation:
 
 1. **Machine-readable parameters**: inspect existing `~/.config/csctl/config.toml` first (never overwrite unrelated sections, `[instance]`, `[[lanes]]`, or `[notify]`). Merge confirmed keys against the schema in `src/csctl/config.py`, tighten permissions (`chmod 0600` on POSIX), and verify with `csctl doctor`.
-2. **Human/Agent decision rules**: write or incrementally merge into the user's chosen rule or skill file (for example, `~/.codex/skills/...`, `~/.claude/skills/...`, or a private config repo rule), preserving any existing valid rules and clearly marking what was learned from which project (without leaking private paths).
+2. **Human/Agent decision rules**: write or incrementally merge into the user's chosen rule or skill file (for example, `~/.codex/skills/...` or a private config repo rule), preserving any existing valid rules and clearly marking what was learned from which project (without leaking private paths).
 
 ---
 
