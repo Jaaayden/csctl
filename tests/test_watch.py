@@ -463,3 +463,52 @@ def test_watch_waiting_inputs_does_not_trigger_queued_resources(monkeypatch, tmp
     rc = run_watch(cfg, "P1", ["J1", "J2"], no_awake=True, bark_done=False)
     assert rc == 0
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["reason"] == "all_completed"
+
+
+def test_format_watch_line_shows_counts_and_all_running_jobs() -> None:
+    from csctl.watch import _format_watch_line
+
+    infos = [
+        {"job": "J1", "type": "junk_detector_v1", "status": "completed", "lane": "L1"},
+        {
+            "job": "J2",
+            "type": "patch_ctf_estimation_multi",
+            "status": "running",
+            "lane": "L1",
+            "done": 300,
+            "total": 600,
+            "rate_per_s": 1.5,
+            "eta_s": 200.0,
+        },
+        {
+            "job": "J3",
+            "type": "patch_ctf_estimation_multi",
+            "status": "running",
+            "lane": "L2",
+            "done": 100,
+            "total": 300,
+            "rate_per_s": 0.75,
+            "eta_s": 266.0,
+        },
+        {"job": "J4", "type": "curate_exposures_v2", "status": "queued", "lane": None, "queue_status": "waiting_inputs"},
+    ]
+    line = _format_watch_line("P1-W1", infos, now_str="12:00:00")
+    assert "[12:00:00] P1-W1 done=1/4 run=2 q=1 |" in line
+    assert "J2@L1 300/600(50.0%)[1.50/s, ETA 3m20s]" in line
+    assert "J3@L2 100/300(33.3%)[0.75/s, ETA 4m26s]" in line
+
+    # Resource-starved queued state
+    infos_q = [
+        {
+            "job": "J2",
+            "type": "patch_ctf_estimation_multi",
+            "status": "queued",
+            "lane": "L1",
+            "queue_status": "waiting_resources",
+            "queue_message": "Resources needed: GPUs: 6",
+        },
+        {"job": "J3", "type": "curate_exposures_v2", "status": "queued", "lane": None, "queue_status": "waiting_inputs"},
+    ]
+    line_q = _format_watch_line("P1-W1", infos_q, now_str="12:01:00")
+    assert "done=0/2 run=0 q=2(res=1)" in line_q
+    assert "J2@L1 patch_ctf_estimation_multi queued(waiting_resources)" in line_q

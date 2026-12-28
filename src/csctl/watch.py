@@ -242,6 +242,71 @@ def _estimate_eta(samples: list[tuple[float, int]], total: int | None) -> tuple[
     return rate, rem / rate
 
 
+def _format_job_brief(info: dict[str, Any], *, include_type: bool = False) -> str:
+    """Format one watched job concisely for live single-line progress output."""
+    lane = f"@{info['lane']}" if info.get("lane") else ""
+    head = f"{info['job']}{lane}"
+    if include_type and info.get("type"):
+        head += f" {info['type']}"
+    st = str(info.get("status") or "")
+    if st in ("running", "launched", "started"):
+        metrics: list[str] = []
+        if info.get("done") is not None and info.get("total"):
+            pct = info["done"] / info["total"] * 100
+            prog = f"{info['done']}/{info['total']}({pct:.1f}%)"
+        elif info.get("done") is not None:
+            prog = f"iter={info['done']}"
+        else:
+            prog = st
+        if info.get("rate_per_s"):
+            metrics.append(f"{info['rate_per_s']:.2f}/s")
+        if info.get("eta_s") is not None:
+            metrics.append(f"ETA {format_duration(info.get('eta_s'))}")
+        if metrics:
+            return f"{head} {prog}[{', '.join(metrics)}]"
+        return f"{head} {prog}"
+    if st == "queued":
+        qtag = info.get("queue_status") or ("waiting_resources" if _is_resource_queued(info) else "")
+        return f"{head} queued({qtag})" if qtag else f"{head} queued"
+    return f"{head} {st}"
+
+
+def _format_watch_line(title_prefix: str, infos: list[dict[str, Any]], now_str: str | None = None) -> str:
+    """Render a multi-job status summary line showing done/run/queued counts and all active jobs."""
+    ts = now_str or datetime.now().strftime("%H:%M:%S")
+    total = len(infos)
+    done_cnt = sum(1 for i in infos if i["status"] == "completed")
+    active = [i for i in infos if i["status"] in ("running", "launched", "started")]
+    waiting = [i for i in infos if i["status"] == "waiting"]
+    queued = [i for i in infos if i["status"] == "queued"]
+    q_res = [i for i in queued if _is_resource_queued(i)]
+
+    parts = [f"done={done_cnt}/{total}", f"run={len(active)}"]
+    if waiting:
+        parts.append(f"wait={len(waiting)}")
+    if q_res:
+        parts.append(f"q={len(queued)}(res={len(q_res)})")
+    else:
+        parts.append(f"q={len(queued)}")
+
+    if active:
+        include_type = len(active) == 1
+        shown = [_format_job_brief(i, include_type=include_type) for i in active[:4]]
+        if len(active) > 4:
+            shown.append(f"+{len(active) - 4} more")
+        detail = " ; ".join(shown)
+    elif q_res:
+        shown = [_format_job_brief(i, include_type=(len(q_res) == 1)) for i in q_res[:3]]
+        if len(q_res) > 3:
+            shown.append(f"+{len(q_res) - 3} more")
+        detail = " ; ".join(shown)
+    else:
+        focus = next((i for i in infos if i["status"] != "completed"), infos[-1])
+        detail = _format_job_brief(focus, include_type=True)
+
+    return f"[{ts}] {title_prefix} {' '.join(parts)} | {detail}"
+
+
 def _render_status_md(project_uid: str, workspace_uid: str | None, rows: list[dict[str, Any]], note: str = "") -> str:
     now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     header = f"# {project_uid}" + (f"-{workspace_uid}" if workspace_uid else "") + " Status\n\n"
@@ -591,22 +656,7 @@ def run_watch(
                 # Print concise live status line & update status markdown board
                 store.save()
                 store.write_status_md(_render_status_md(project_uid, workspace_uid, infos), status_md_path)
-                active_summary = [i for i in infos if i["status"] in ("running", "launched", "started")]
-                focus = active_summary[0] if active_summary else next((i for i in infos if i["status"] != "completed"), infos[-1])
-                done_cnt = sum(1 for i in infos if i["status"] == "completed")
-                prog_str = ""
-                if focus.get("done") is not None and focus.get("total"):
-                    pct = focus["done"] / focus["total"] * 100
-                    prog_str = f" {focus['done']}/{focus['total']} ({pct:.1f}%)"
-                elif focus.get("done") is not None:
-                    prog_str = f" iter/cnt={focus['done']}"
-                rate_str = f" | {focus['rate_per_s']:.3f}/s" if focus.get("rate_per_s") else ""
-                eta_str = f" | ETA {format_duration(focus.get('eta_s'))}" if focus.get("eta_s") is not None else ""
-                print(
-                    f"[{datetime.now().strftime('%H:%M:%S')}] {title_prefix} [{done_cnt}/{len(infos)}] "
-                    f"{focus['job']} {focus['type']} ({focus['status']}){prog_str}{rate_str}{eta_str}",
-                    flush=True,
-                )
+                print(_format_watch_line(title_prefix, infos), flush=True)
 
                 # All completed!
                 if all_done:
