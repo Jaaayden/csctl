@@ -388,9 +388,10 @@ def project_init(cfg: CsctlConfig, project_uid: str, *, dry_run: bool = False) -
 def build_preproc_specs(
     cfg: CsctlConfig,
     *,
-    blob_paths: str,
-    gainref_path: str,
-    microscope: str,
+    blob_paths: str | None = None,
+    gainref_path: str | None = None,
+    microscope: str | None = None,
+    micrographs_ref: str | None = None,
     lane: str,
     num_gpus: int,
     until: str = "inspect",
@@ -400,56 +401,72 @@ def build_preproc_specs(
     use_denoiser: bool | None = None,
 ) -> list[JobSpec]:
     _check_lane_allowed(cfg, lane)
-    preset = cfg.get_microscope(microscope)
     d = cfg.defaults
     eff_junk = d.use_junk_detector if use_junk_mask is None else use_junk_mask
     eff_denoise = d.use_denoiser if use_denoiser is None else use_denoiser
 
-    pm_params: dict[str, Any] = {
-        "output_f16": d.output_f16,
-        "compute_num_gpus": num_gpus,
-    }
-    _set_if(pm_params, "num_plots", d.num_plots)
-    _set_if(pm_params, "output_fcrop_factor", d.output_fcrop_factor)
+    specs: list[JobSpec] = []
+    if micrographs_ref:
+        if blob_paths or gainref_path or microscope:
+            raise ValueError(
+                "Cannot combine micrographs_ref with blob_paths, gainref_path, or microscope."
+            )
+        mic_src: ConnValue = _parse_conn(micrographs_ref)
+    else:
+        if not blob_paths or not gainref_path or not microscope:
+            raise ValueError(
+                "Provide micrographs_ref, or provide blob_paths, gainref_path, and microscope."
+            )
+        preset = cfg.get_microscope(microscope)
+        pm_params: dict[str, Any] = {
+            "output_f16": d.output_f16,
+            "compute_num_gpus": num_gpus,
+        }
+        _set_if(pm_params, "num_plots", d.num_plots)
+        _set_if(pm_params, "output_fcrop_factor", d.output_fcrop_factor)
 
-    specs: list[JobSpec] = [
-        JobSpec(
-            alias="import",
-            jtype="import_movies",
-            params={
-                "blob_paths": blob_paths,
-                "gainref_path": gainref_path,
-                "psize_A": preset.psize_A,
-                "accel_kv": preset.accel_kv,
-                "cs_mm": preset.cs_mm,
-                "total_dose_e_per_A2": preset.total_dose_e_per_A2,
-            },
-            title=f"Import Movies ({microscope})",
-            lane=lane,
-        ),
-        JobSpec(
-            alias="patch_motion",
-            jtype="patch_motion_correction_multi",
-            connections={"movies": ("import", "imported_movies")},
-            params=pm_params,
-            title="Patch Motion Correction",
-            lane=lane,
-        ),
-    ]
+        specs.extend(
+            [
+                JobSpec(
+                    alias="import",
+                    jtype="import_movies",
+                    params={
+                        "blob_paths": blob_paths,
+                        "gainref_path": gainref_path,
+                        "psize_A": preset.psize_A,
+                        "accel_kv": preset.accel_kv,
+                        "cs_mm": preset.cs_mm,
+                        "total_dose_e_per_A2": preset.total_dose_e_per_A2,
+                    },
+                    title=f"Import Movies ({microscope})",
+                    lane=lane,
+                ),
+                JobSpec(
+                    alias="patch_motion",
+                    jtype="patch_motion_correction_multi",
+                    connections={"movies": ("import", "imported_movies")},
+                    params=pm_params,
+                    title="Patch Motion Correction",
+                    lane=lane,
+                ),
+            ]
+        )
+        mic_src = ("patch_motion", "micrographs")
+
     if eff_junk:
         specs.append(
             JobSpec(
                 alias="junk",
                 jtype="junk_detector_v1",
-                connections={"exposures": ("patch_motion", "micrographs")},
+                connections={"exposures": mic_src},
                 params={},
                 title="Micrograph Junk Detector",
                 lane=lane,
             )
         )
-        ctf_src: ConnRef = ("junk", "exposures")
+        ctf_src: ConnValue = ("junk", "exposures")
     else:
-        ctf_src = ("patch_motion", "micrographs")
+        ctf_src = mic_src
 
     ctf_params: dict[str, Any] = {"compute_num_gpus": num_gpus}
     _set_if(ctf_params, "num_plots", d.num_plots)
@@ -593,8 +610,9 @@ def submit_preproc(
     project_uid: str,
     workspace_uid: str,
     *,
-    data_dir: str,
-    microscope: str,
+    data_dir: str | None = None,
+    microscope: str | None = None,
+    micrographs_ref: str | None = None,
     lane: str,
     num_gpus: int,
     until: str = "inspect",
@@ -604,35 +622,44 @@ def submit_preproc(
     blob_diam_max: float | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    preset = cfg.get_microscope(microscope)
     detected_meta: dict[str, Any] = {}
-    if not blob_paths or not gainref_path:
-        try:
-            ssh_lane = pick_ssh_lane(cfg.enabled_lanes() or cfg.lanes, data_path=data_dir, preferred=lane)
-            det = _detect_movie_paths_remote(ssh_lane.ssh_host, data_dir, preset)
-        except RuntimeError:
-            cs = connect_cryosparc(cfg.instance, timeout=max(cfg.instance.timeout, 30))
-            det = _detect_movie_paths_api(cs, data_dir, preset)
-        detected_meta = det
-        if not blob_paths:
-            blob_paths = det["blob_paths"]
-            if det.get("gain_leaks", 0) > 0:
-                raise RuntimeError(f"Detected glob {blob_paths!r} leaked {det['gain_leaks']} gain files!")
-        if not gainref_path:
-            cands = det.get("gain_candidates", [])
-            if len(cands) == 1:
-                gainref_path = cands[0]
-            else:
-                raise RuntimeError(
-                    f"Cannot uniquely determine gain reference in {data_dir}. "
-                    f"Found {len(cands)} candidates: {det.get('all_gain_candidates')}. Pass --gainref explicitly."
-                )
+    if micrographs_ref:
+        if data_dir or microscope or blob_paths or gainref_path:
+            raise ValueError(
+                "Cannot combine --micrographs with --data-dir, --microscope, --blob-paths, or --gainref."
+            )
+    else:
+        if not data_dir or not microscope:
+            raise ValueError("Provide --micrographs, or provide both --data-dir and --microscope.")
+        preset = cfg.get_microscope(microscope)
+        if not blob_paths or not gainref_path:
+            try:
+                ssh_lane = pick_ssh_lane(cfg.enabled_lanes() or cfg.lanes, data_path=data_dir, preferred=lane)
+                det = _detect_movie_paths_remote(ssh_lane.ssh_host, data_dir, preset)
+            except RuntimeError:
+                cs = connect_cryosparc(cfg.instance, timeout=max(cfg.instance.timeout, 30))
+                det = _detect_movie_paths_api(cs, data_dir, preset)
+            detected_meta = det
+            if not blob_paths:
+                blob_paths = det["blob_paths"]
+                if det.get("gain_leaks", 0) > 0:
+                    raise RuntimeError(f"Detected glob {blob_paths!r} leaked {det['gain_leaks']} gain files!")
+            if not gainref_path:
+                cands = det.get("gain_candidates", [])
+                if len(cands) == 1:
+                    gainref_path = cands[0]
+                else:
+                    raise RuntimeError(
+                        f"Cannot uniquely determine gain reference in {data_dir}. "
+                        f"Found {len(cands)} candidates: {det.get('all_gain_candidates')}. Pass --gainref explicitly."
+                    )
 
     specs = build_preproc_specs(
         cfg,
         blob_paths=blob_paths,
         gainref_path=gainref_path,
         microscope=microscope,
+        micrographs_ref=micrographs_ref,
         lane=lane,
         num_gpus=num_gpus,
         until=until,

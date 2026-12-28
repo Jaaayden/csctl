@@ -359,7 +359,8 @@ def _cmd_submit(args: argparse.Namespace) -> int:
             ln, ng = _auto_lane_gpus(cfg, args.data_dir, args.lane, args.gpus, args.max_fast)
         res = submit_preproc(
             cfg, args.project, args.workspace,
-            data_dir=args.data_dir, microscope=args.microscope, lane=ln, num_gpus=ng,
+            data_dir=args.data_dir, microscope=args.microscope,
+            micrographs_ref=args.micrographs, lane=ln, num_gpus=ng,
             until=args.until, blob_paths=args.blob_paths, gainref_path=args.gainref,
             blob_diam_min=args.diam_min, blob_diam_max=args.diam_max, dry_run=args.dry_run,
         )
@@ -766,10 +767,11 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--lane", default=None)
         sp.add_argument("--dry-run", action="store_true")
 
-    sp_pre = ss.add_parser("preproc", help="Import -> Patch Motion -> [Junk ->] Patch CTF -> Curate -> [Denoise ->] Blob -> Inspect [-> Extract -> Ab-Initio]")
+    sp_pre = ss.add_parser("preproc", help="[Import -> Patch Motion -> | --micrographs] [Junk ->] Patch CTF -> Curate -> [Denoise ->] Blob -> Inspect [-> Extract -> Ab-Initio]")
     _add_pw(sp_pre)
-    sp_pre.add_argument("--data-dir", required=True)
-    sp_pre.add_argument("--microscope", required=True)
+    sp_pre.add_argument("--data-dir", default=None)
+    sp_pre.add_argument("--microscope", default=None)
+    sp_pre.add_argument("--micrographs", default=None, help="Start from existing motion-corrected micrographs (e.g. J2:micrographs), skipping Import and Patch Motion")
     sp_pre.add_argument("--gpus", type=int, default=None)
     sp_pre.add_argument("--max-fast", action="store_true")
     sp_pre.add_argument("--until", choices=["ctf", "inspect", "extract", "abinit"], default="inspect")

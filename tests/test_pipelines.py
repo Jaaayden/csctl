@@ -131,6 +131,84 @@ def test_preproc_optional_junk_and_denoiser() -> None:
     assert specs[9].params["abinit_K"] == 3
 
 
+def test_preproc_from_existing_micrographs_neutral() -> None:
+    specs = build_preproc_specs(
+        _base_cfg(),
+        micrographs_ref="J2:micrographs",
+        lane="lane-a",
+        num_gpus=2,
+        until="abinit",
+    )
+    types = [s.jtype for s in specs]
+    assert types == [
+        "patch_ctf_estimation_multi",
+        "curate_exposures_v2",
+        "blob_picker_gpu",
+        "inspect_picks_v2",
+        "extract_micrographs_cpu_parallel",
+        "homo_abinit",
+    ]
+    assert specs[0].connections["exposures"] == ("J2", "micrographs")
+    assert specs[0].params["compute_num_gpus"] == 2
+    assert specs[2].connections["micrographs"] == ("curate", "exposures_accepted")
+    assert specs[5].params["abinit_K"] == 1
+
+
+def test_preproc_from_existing_micrographs_junk_and_denoiser() -> None:
+    specs = build_preproc_specs(
+        _custom_cfg(),
+        micrographs_ref="J2:micrographs",
+        lane="lane-a",
+        num_gpus=2,
+        until="abinit",
+    )
+    types = [s.jtype for s in specs]
+    assert types == [
+        "junk_detector_v1",
+        "patch_ctf_estimation_multi",
+        "curate_exposures_v2",
+        "denoise_train",
+        "blob_picker_gpu",
+        "inspect_picks_v2",
+        "extract_micrographs_cpu_parallel",
+        "homo_abinit",
+    ]
+    assert specs[0].connections["exposures"] == ("J2", "micrographs")
+    assert specs[1].connections["exposures"] == ("junk", "exposures")
+    assert specs[1].params["use_junk_masks"] is True
+    assert specs[3].params["use_junk_masks"] is True
+    assert specs[4].params["use_junk_masks"] is True
+    assert specs[6].params["reject_junk_picks"] is True
+
+
+def test_preproc_arg_validation() -> None:
+    from csctl.pipelines import submit_preproc
+
+    cfg = _base_cfg()
+    with pytest.raises(ValueError):
+        build_preproc_specs(cfg, lane="lane-a", num_gpus=2)
+    with pytest.raises(ValueError):
+        build_preproc_specs(
+            cfg,
+            micrographs_ref="J2:micrographs",
+            blob_paths="/shared/*.tiff",
+            lane="lane-a",
+            num_gpus=2,
+        )
+    with pytest.raises(ValueError):
+        submit_preproc(cfg, "P1", "W1", lane="lane-a", num_gpus=2)
+    with pytest.raises(ValueError):
+        submit_preproc(
+            cfg,
+            "P1",
+            "W1",
+            micrographs_ref="J2:micrographs",
+            data_dir="/shared",
+            lane="lane-a",
+            num_gpus=2,
+        )
+
+
 def test_class2d_presets_and_overrides() -> None:
     cfg = _custom_cfg()
     s1 = build_class2d_specs(cfg, particles_ref="J1:particles", lane="lane-a", preset="preset_a", num_gpus=2)[0]
