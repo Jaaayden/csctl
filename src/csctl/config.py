@@ -173,6 +173,7 @@ class NotifyConfig:
 class WatchConfig:
     poll_interval_sec: int = 60
     stall_minutes: int = 60
+    queue_stall_minutes: int = 5
     copy_stall_minutes: int = 10
     max_net_errors: int = 5
     heartbeat_sec: int = 0

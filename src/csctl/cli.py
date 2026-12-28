@@ -290,6 +290,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         manual_jobs=manual,
         poll_interval=args.poll_interval,
         stall_minutes=args.stall_minutes,
+        queue_stall_minutes=args.queue_stall_minutes,
         max_net_errors=args.max_net_errors,
         max_wait_sec=args.max_wait,
         heartbeat_sec=args.heartbeat,
@@ -709,6 +710,12 @@ def build_parser() -> argparse.ArgumentParser:
     s_w.add_argument("--manual-jobs", default="", help="Comma-separated waiting jobs needing human action (triggers Bark)")
     s_w.add_argument("--poll-interval", type=int, default=None)
     s_w.add_argument("--stall-minutes", type=int, default=None)
+    s_w.add_argument(
+        "--queue-stall-minutes",
+        type=int,
+        default=None,
+        help="Minutes a job may stay queued waiting for GPUs/resources before waking agent (0 = disable)",
+    )
     s_w.add_argument(
         "--max-net-errors",
         type=int,

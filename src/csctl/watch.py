@@ -162,12 +162,29 @@ def extract_job_progress(cs: Any, project_uid: str, job: Any, *, fetch_tail: boo
         st_utc = started_at if started_at.tzinfo else started_at.replace(tzinfo=timezone.utc)
         duration_s = (now - st_utc).total_seconds()
 
+    queue_status = getattr(m, "queue_status", None)
+    queue_message = getattr(m, "queue_message", None)
+    requested_gpus: int | None = None
+    try:
+        params_obj = getattr(getattr(m, "spec", None), "params", None)
+        params_dict = params_obj.model_dump() if hasattr(params_obj, "model_dump") else (params_obj if isinstance(params_obj, dict) else {})
+        raw_g = params_dict.get("compute_num_gpus")
+        if raw_g is not None:
+            requested_gpus = int(raw_g)
+    except Exception:
+        pass
+    if not last_msg and job.status == "queued" and queue_message:
+        last_msg = str(queue_message).strip()[:120]
+
     return {
         "job": job.uid,
         "type": job.type,
         "title": getattr(m, "title", "") or "",
         "status": job.status,
         "lane": getattr(m, "queued_to_lane", None),
+        "queue_status": str(queue_status) if queue_status is not None else None,
+        "queue_message": str(queue_message) if queue_message is not None else None,
+        "requested_gpus": requested_gpus,
         "started_at": _iso(started_at),
         "completed_at": _iso(completed_at),
         "duration_s": round(duration_s, 1) if duration_s is not None else None,
@@ -182,6 +199,21 @@ def extract_job_progress(cs: Any, project_uid: str, job: Any, *, fetch_tail: boo
         "errors_run": serialize_error_list(getattr(m, "errors_run", None)),
         "build_errors": serialize_error_list(getattr(m, "build_errors", None)),
     }
+
+
+def _is_resource_queued(info: dict[str, Any]) -> bool:
+    """Return True when a queued job has ready inputs but is waiting for GPUs/resources."""
+    if info.get("status") != "queued":
+        return False
+    qs = str(info.get("queue_status") or "").strip().lower()
+    qm = str(info.get("queue_message") or "").strip().lower()
+    if qs == "waiting_inputs" or "inputs are not ready" in qm or "waiting because inputs" in qm:
+        return False
+    if any(tok in qs for tok in ("resource", "gpu", "license", "slot")):
+        return True
+    if any(tok in qm for tok in ("resources needed", "waiting for", "gpu", "not enough", "insufficient")):
+        return True
+    return False
 
 
 def _progress_fingerprint(info: dict[str, Any]) -> tuple[Any, ...]:
@@ -277,6 +309,7 @@ def run_watch(
     manual_jobs: set[str] | None = None,
     poll_interval: int | None = None,
     stall_minutes: int | None = None,
+    queue_stall_minutes: int | None = None,
     max_net_errors: int | None = None,
     max_wait_sec: int = 0,
     heartbeat_sec: int | None = None,
@@ -295,6 +328,8 @@ def run_watch(
     eff_lang = resolve_lang(lang, cfg.ui.lang)
     interval = max(5, int(poll_interval if poll_interval is not None else cfg.watch.poll_interval_sec))
     stall_sec = max(60, int((stall_minutes if stall_minutes is not None else cfg.watch.stall_minutes) * 60))
+    raw_q_min = cfg.watch.queue_stall_minutes if queue_stall_minutes is None else int(queue_stall_minutes)
+    queue_stall_sec = max(0, raw_q_min * 60)
     hb_sec = int(heartbeat_sec if heartbeat_sec is not None else cfg.watch.heartbeat_sec)
     do_bark_progress = cfg.watch.bark_on_intermediate_complete if bark_progress is None else bark_progress
     do_bark_fail = cfg.watch.bark_on_fail if bark_on_fail is None else bark_on_fail
@@ -322,6 +357,7 @@ def run_watch(
 
     last_fp: dict[str, tuple[Any, ...]] = {}
     last_change: dict[str, float] = {}
+    queue_wait_start: dict[str, float] = {}
     samples: dict[str, list[tuple[float, int]]] = {}
     last_status: dict[str, str] = {}
 
@@ -352,6 +388,8 @@ def run_watch(
                         outage_s = max(0.0, now_wall - (disconnect_started or now_wall))
                         for k in list(last_change.keys()):
                             last_change[k] += outage_s
+                        for k in list(queue_wait_start.keys()):
+                            queue_wait_start[k] += outage_s
                         print(
                             f"[{datetime.now().strftime('%H:%M:%S')}] {title_prefix} reconnected "
                             f"after {consec_errors} errors ({format_duration(outage_s)})",
@@ -520,6 +558,35 @@ def run_watch(
                     else:
                         last_change.pop(juid, None)
                         last_fp.pop(juid, None)
+
+                    # Resource-starvation detection for queued jobs whose inputs are ready
+                    if _is_resource_queued(info):
+                        if juid not in queue_wait_start:
+                            queue_wait_start[juid] = now_wall
+                        elif queue_stall_sec > 0 and (now_wall - queue_wait_start[juid]) >= queue_stall_sec:
+                            waited_min = round((now_wall - queue_wait_start[juid]) / 60.0, 1)
+                            store.save()
+                            store.write_status_md(
+                                _render_status_md(
+                                    project_uid,
+                                    workspace_uid,
+                                    infos,
+                                    note=f"{juid} queued_resources {waited_min}m",
+                                ),
+                                status_md_path,
+                            )
+                            _output_result(
+                                {
+                                    "reason": "queued_resources",
+                                    "project": project_uid,
+                                    "workspace": workspace_uid,
+                                    "queued_minutes": waited_min,
+                                    "job": info,
+                                }
+                            )
+                            return 3
+                    else:
+                        queue_wait_start.pop(juid, None)
 
                 # Print concise live status line & update status markdown board
                 store.save()

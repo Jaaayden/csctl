@@ -366,3 +366,100 @@ def test_extract_job_progress_tracks_in_place_progress_bar():
     assert info["total"] == 5939
     assert info["last_event_ts"] == t_new.isoformat()
     assert "2515/5939" in info["last_msg"]
+
+
+def test_is_resource_queued_distinguishes_inputs_vs_resources() -> None:
+    from csctl.watch import _is_resource_queued
+
+    assert not _is_resource_queued(
+        {"status": "queued", "queue_status": "waiting_inputs", "queue_message": "Waiting because inputs are not ready."}
+    )
+    assert not _is_resource_queued(
+        {"status": "running", "queue_status": "waiting_resources", "queue_message": "Resources needed: GPUs: 4"}
+    )
+    assert _is_resource_queued(
+        {"status": "queued", "queue_status": "waiting_resources", "queue_message": "Resources needed: GPUs: 6"}
+    )
+    assert _is_resource_queued(
+        {"status": "queued", "queue_status": None, "queue_message": "Waiting for 4 GPUs on lane-a"}
+    )
+
+
+def test_watch_queued_resources_wakes_agent_without_bark(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setenv("CSCTL_STATE_DIR", str(tmp_path))
+    clock = [0.0]
+
+    def fake_mono() -> float:
+        return clock[0]
+
+    def fake_sleep(sec: float) -> None:
+        clock[0] += sec
+
+    monkeypatch.setattr("csctl.watch.time.monotonic", fake_mono)
+    monkeypatch.setattr("csctl.watch.time.sleep", fake_sleep)
+    sent = []
+    monkeypatch.setattr("csctl.watch.send_notification", lambda *a, **kw: sent.append(a) or (True, "ok"))
+
+    j1 = _FakeJob("J1", "patch_ctf_estimation_multi", ["queued"] * 12, [0] * 12)
+    j1.model.queue_status = "waiting_resources"
+    j1.model.queue_message = "Resources needed: GPUs: 6"
+    j1.model.spec = SimpleNamespace(
+        outputs=SimpleNamespace(root={}),
+        params=SimpleNamespace(model_dump=lambda: {"compute_num_gpus": 6}),
+    )
+    j2 = _FakeJob("J2", "curate_exposures_v2", ["queued"] * 12, [0] * 12)
+    j2.model.queue_status = "waiting_inputs"
+    j2.model.queue_message = "Waiting because inputs are not ready."
+
+    jobs = {"J1": j1, "J2": j2}
+    proj = SimpleNamespace(find_job=lambda u: jobs[u])
+    cs = SimpleNamespace(
+        find_project=lambda _p: proj,
+        api=SimpleNamespace(jobs=SimpleNamespace(get_event_logs=lambda *a, **kw: [])),
+    )
+    monkeypatch.setattr("csctl.watch.connect_cryosparc", lambda *a, **kw: cs)
+
+    cfg = CsctlConfig(
+        notify=NotifyConfig(provider="bark", bark_url="https://api.day.app/k/"),
+        watch=WatchConfig(poll_interval_sec=60, stall_minutes=60, queue_stall_minutes=5),
+    )
+    rc = run_watch(cfg, "P1", ["J1", "J2"], no_awake=True)
+    assert rc == 3
+    assert sent == []  # Wake agent for self-heal first, no Bark spam!
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["reason"] == "queued_resources"
+    assert payload["job"]["job"] == "J1"
+    assert payload["job"]["requested_gpus"] == 6
+    assert payload["queued_minutes"] >= 5.0
+
+
+def test_watch_waiting_inputs_does_not_trigger_queued_resources(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setenv("CSCTL_STATE_DIR", str(tmp_path))
+    clock = [0.0]
+    monkeypatch.setattr("csctl.watch.time.monotonic", lambda: clock[0])
+
+    def fake_sleep(sec: float) -> None:
+        clock[0] += sec
+
+    monkeypatch.setattr("csctl.watch.time.sleep", fake_sleep)
+
+    j1 = _FakeJob("J1", "junk_detector_v1", ["running"] * 8 + ["completed"], list(range(9)))
+    j2 = _FakeJob("J2", "patch_ctf_estimation_multi", ["queued"] * 8 + ["completed"], [0] * 9)
+    j2.model.queue_status = "waiting_inputs"
+    j2.model.queue_message = "Waiting because inputs are not ready."
+
+    jobs = {"J1": j1, "J2": j2}
+    proj = SimpleNamespace(find_job=lambda u: jobs[u])
+    cs = SimpleNamespace(
+        find_project=lambda _p: proj,
+        api=SimpleNamespace(jobs=SimpleNamespace(get_event_logs=lambda *a, **kw: [])),
+    )
+    monkeypatch.setattr("csctl.watch.connect_cryosparc", lambda *a, **kw: cs)
+
+    cfg = CsctlConfig(
+        notify=NotifyConfig(provider="none"),
+        watch=WatchConfig(poll_interval_sec=60, stall_minutes=60, queue_stall_minutes=3),
+    )
+    rc = run_watch(cfg, "P1", ["J1", "J2"], no_awake=True, bark_done=False)
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["reason"] == "all_completed"

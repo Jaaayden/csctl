@@ -76,6 +76,7 @@ webhook_headers = {}
 [watch]
 poll_interval_sec = 60
 stall_minutes = 60
+queue_stall_minutes = 5
 copy_stall_minutes = 10
 # Consecutive network errors before exiting (0 = unlimited retry with backoff until reconnected)
 max_net_errors = 5

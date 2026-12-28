@@ -21,7 +21,7 @@ Prefer `csctl` subcommands over ad-hoc inline Python scripts. All instance URLs,
 ## 3. Watcher Exit Codes
 - `0`: All watched jobs completed, or an interactive job entered `waiting` (`manual=true` triggers notification if configured).
 - `2`: `job_failed` — inspect logs (`csctl job logs <P> <J> --raw`) and diagnose before alerting the user.
-- `3`: `stalled` / `copy_stalled` — inspect GPU/SSH/I/O state before alerting the user.
+- `3`: `stalled` / `queued_resources` / `copy_stalled` — inspect GPU/SSH/I/O state (or re-route lane / reduce GPU count when queued for resources) before alerting the user.
 - `4`: `unreachable` — API or SSH unreachable across retries.
 - `5`: `max_wait_reached` — bounded wait elapsed while jobs remain active.
 - `130`: Stopped by signal.
