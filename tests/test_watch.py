@@ -512,3 +512,35 @@ def test_format_watch_line_shows_counts_and_all_running_jobs() -> None:
     line_q = _format_watch_line("P1-W1", infos_q, now_str="12:01:00")
     assert "done=0/2 run=0 q=2(res=1)" in line_q
     assert "J2@L1 patch_ctf_estimation_multi queued(waiting_resources)" in line_q
+
+
+def test_extract_job_progress_parses_denoise_micrograph_batches() -> None:
+    from csctl.watch import extract_job_progress
+
+    t0 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+    events = [
+        SimpleNamespace(text="Loaded info for 4000 micrographs", created_at=t0, updated_at=t0),
+        SimpleNamespace(text="Processing mics 1200 to 1299", created_at=t0, updated_at=t0),
+        SimpleNamespace(text="Done preparing data in 24.1s", created_at=t0, updated_at=t0),
+    ]
+    job = SimpleNamespace(
+        uid="J5",
+        type="denoise_train",
+        status="running",
+        refresh=lambda: None,
+        model=SimpleNamespace(
+            title="Denoiser",
+            queued_to_lane="L1",
+            started_at=t0,
+            completed_at=None,
+            completed_count=0,
+            progress=[],
+            errors_run=[],
+            build_errors=[],
+            spec=SimpleNamespace(outputs=SimpleNamespace(root={})),
+        ),
+    )
+    cs = SimpleNamespace(api=SimpleNamespace(jobs=SimpleNamespace(get_event_logs=lambda _p, _j: events)))
+    info = extract_job_progress(cs, "P1", job, fetch_tail=True)
+    assert info["done"] == 1200
+    assert info["total"] == 4000

@@ -29,6 +29,8 @@ _PROGRESS_PATTERNS = [
     re.compile(r"Done\s+iteration\s+(\d+)", re.I),
     re.compile(r"GSFSC\s+Resolution[:\s]+([0-9.]+\s*A)", re.I),
 ]
+_MICS_RANGE_PAT = re.compile(r"Processing\s+mics\s+(\d+)\s+to\s+(\d+)", re.I)
+_MICS_TOTAL_PAT = re.compile(r"Loaded\s+info\s+for\s+([\d,]+)\s+micrographs", re.I)
 
 
 def serialize_error_list(items: Any) -> list[Any]:
@@ -76,6 +78,13 @@ def parse_progress_from_logs(texts: list[str]) -> tuple[int | None, int | None, 
                 summary = s[:120]
             except ValueError:
                 pass
+        m_mics = _MICS_RANGE_PAT.search(s)
+        if m_mics and done is None:
+            try:
+                done = int(m_mics.group(1))
+                summary = s[:120]
+            except ValueError:
+                pass
     return done, total, summary
 
 
@@ -115,6 +124,7 @@ def extract_job_progress(cs: Any, project_uid: str, job: Any, *, fetch_tail: boo
 
     tail_lines: list[str] = []
     progress_lines: list[tuple[str, str]] = []
+    inferred_total: int | None = None
     last_ev_ts = ""
     if fetch_tail:
         try:
@@ -127,8 +137,16 @@ def extract_job_progress(cs: Any, project_uid: str, job: Any, *, fetch_tail: boo
                 ts_iso = _iso(ts_raw)
                 if ts_iso and ts_iso >= latest_ts:
                     latest_ts = ts_iso
-                if clean and any(p.search(clean) for p in _PROGRESS_PATTERNS[:5]):
-                    progress_lines.append((ts_iso, clean))
+                if clean:
+                    if inferred_total is None:
+                        mt = _MICS_TOTAL_PAT.search(clean)
+                        if mt:
+                            try:
+                                inferred_total = int(mt.group(1).replace(",", ""))
+                            except ValueError:
+                                pass
+                    if any(p.search(clean) for p in _PROGRESS_PATTERNS[:5]) or _MICS_RANGE_PAT.search(clean):
+                        progress_lines.append((ts_iso, clean))
             for ev in events[-20:]:
                 txt = getattr(ev, "text", None)
                 if txt:
@@ -148,6 +166,10 @@ def extract_job_progress(cs: Any, project_uid: str, job: Any, *, fetch_tail: boo
         p_done, p_total, p_msg = parse_progress_from_logs([progress_lines[best_idx][1]])
         if p_done is not None:
             done, total, last_msg = p_done, p_total, p_msg
+    if done is not None and total is None and inferred_total is not None:
+        total = inferred_total
+        if done > total:
+            done = total
     completed_count = getattr(m, "completed_count", None)
     if done is None and isinstance(completed_count, int) and completed_count > 0:
         done = completed_count
