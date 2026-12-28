@@ -33,7 +33,7 @@ Prefer `csctl` subcommands over ad-hoc inline Python scripts. All instance URLs,
 - Workflows & blueprints: `csctl workflows list`, `csctl blueprints list [--job-type <type>]`
 - Arbitrary job submission: `csctl submit job <P> <W> --type <type> --in slot=J:out[,J2:out] [--slot slot=in:out] [--param k=v] [--lane <lane>] [--gpus 0,1] [--oversubscribe] [--dry-run]`
 - Pipeline builders (all support `--dry-run`): `csctl project-init <P>`, `csctl submit {preproc,template-pick,abinit-round,reextract,class2d,nu,rebalance,global-ctf,exp-split,rbmc,local} <P> <W> ...`
-- Interactive helpers: `csctl curate {summary,apply} <P> <J> ...`, `csctl inspect {summary,apply} <P> <J> ...`
+- Interactive helpers: `csctl curate {summary,apply} <P> <J> ...`, `csctl inspect summary <P> <J> [--n-mics N] [--stats-mics N] [--ncc-min F] [--power-mins A,B,C] [--power-max F]`, `csctl inspect apply <P> <J> ...`
 - Evaluation: `csctl eval abinit <P> <J1,J2,...> [--ref <J:class|P:J:class>] [--out-dir <dir>]`, `csctl eval nu <P> <J1,J2,...>`
 - Read-only export & reporting: `csctl export <P> [--workspace <W>] [--final <J1,J2>] [--final-only] [--include-siblings] [--figures-dir <dir>] [--redact-paths] [--format md|json] [--out <file>]` (see `docs/agent-methodology.md` for distilling reusable methodologies and drafting CNS-style Methods / Table 1 / flowcharts)
 - Notifications: `csctl notify --title <T> --body <B>`

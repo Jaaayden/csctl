@@ -500,10 +500,30 @@ def _cmd_curate(args: argparse.Namespace) -> int:
     return 0 if res.get("applied", True) else 2
 
 
+def _parse_float_list(raw: str | None) -> list[float] | None:
+    if raw is None or not raw.strip():
+        return None
+    parts = [x.strip() for x in raw.split(",") if x.strip()]
+    if not parts:
+        return None
+    return [float(x) for x in parts]
+
+
 def _cmd_inspect(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     if args.inspect_cmd == "summary":
-        res = inspect_summary(cfg, args.project, args.job, out_dir=args.out_dir, n_mics=args.n_mics, ssh_lane=args.ssh_lane)
+        res = inspect_summary(
+            cfg,
+            args.project,
+            args.job,
+            out_dir=args.out_dir,
+            n_mics=args.n_mics,
+            stats_mics=args.stats_mics,
+            ncc_min=args.ncc_min,
+            power_mins=_parse_float_list(args.power_mins),
+            power_max=args.power_max,
+            ssh_lane=args.ssh_lane,
+        )
     else:
         res = inspect_apply(
             cfg, args.project, args.job,
@@ -1029,7 +1049,11 @@ def build_parser() -> argparse.ArgumentParser:
     si_s = si.add_parser("summary")
     si_s.add_argument("project"); si_s.add_argument("job")
     si_s.add_argument("--out-dir", default=None)
-    si_s.add_argument("--n-mics", type=int, default=3)
+    si_s.add_argument("--n-mics", type=int, default=4, help="Number of micrographs to render in montage and threshold grid (default: 4)")
+    si_s.add_argument("--stats-mics", type=int, default=30, help="Number of micrographs sampled evenly across defocus for global stats (default: 30)")
+    si_s.add_argument("--ncc-min", type=float, default=0.3, help="Candidate NCC lower bound for threshold grid and estimates (default: 0.3)")
+    si_s.add_argument("--power-mins", default=None, help="Comma-separated candidate power_min values (e.g. 15,25,35); auto-derived from global power percentiles when omitted")
+    si_s.add_argument("--power-max", type=float, default=None, help="Candidate power_max upper bound; auto-derived from global power percentiles when omitted")
     si_s.add_argument("--ssh-lane", default=None)
     si_s.set_defaults(func=_cmd_inspect)
     si_a = si.add_parser("apply")
