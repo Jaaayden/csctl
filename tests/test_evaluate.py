@@ -28,6 +28,8 @@ def test_remote_eval_script_syntax_and_generic_output() -> None:
     )
     compile(script, "<remote_eval>", "exec")
     assert "resample_volume_to_match" in script
+    assert "cap_eval_box" in script
+    assert "EVAL_MAX_BOX = 96" in script
     assert "read_mrc_meta" in script
     assert '"pairs":' in script
     assert '"cc_orig":' in script and '"cc_mirror":' in script and '"cc_max":' in script

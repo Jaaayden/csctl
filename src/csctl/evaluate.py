@@ -50,6 +50,17 @@ def read_mrc_meta(path):
 def read_mrc(path):
     return read_mrc_meta(path)[0]
 
+EVAL_MAX_BOX = 96
+
+def cap_eval_box(vol, psize, max_box=EVAL_MAX_BOX):
+    n = vol.shape[0]
+    if n <= max_box:
+        return vol, psize
+    scale = float(n) / float(max_box)
+    new_psize = float(psize * scale) if psize > 0 else 0.0
+    out, _ = resample_volume_to_match(vol, psize, (max_box, max_box, max_box), new_psize)
+    return out, new_psize
+
 def resample_volume_to_match(vol, src_psize, target_shape, target_psize):
     if vol.shape == tuple(target_shape) and (
         src_psize <= 0 or target_psize <= 0 or abs(src_psize - target_psize) / target_psize <= 0.02
@@ -189,7 +200,8 @@ def _eval_one(spec):
     for c_idx, mrc_path in classes:
         cs_path = os.path.join(proj_dir, jid, f"{{jid}}_class_{{c_idx:02d}}_final_particles.cs")
         n_part = int(np.load(cs_path, mmap_mode="r").shape[0]) if os.path.exists(cs_path) else -1
-        vol = read_mrc(mrc_path)
+        vol, v_psize = read_mrc_meta(mrc_path)
+        vol, _ = cap_eval_box(vol, v_psize)
         com_v, E_v, sig_v = principal_frame(vol)
         if ref_aligned is not None:
             cc_o, cc_m = align_and_cc(vol, com_v, E_v, ref_aligned, ref_ds, mask_ds, ds_step)
@@ -242,6 +254,7 @@ if REF_SPEC is not None:
         cls_list = discover_classes(sp["proj_dir"], sp["job"])
         if cls_list:
             t_vol, t_ps = read_mrc_meta(cls_list[0][1])
+            t_vol, t_ps = cap_eval_box(t_vol, t_ps)
             target_shape, target_psize = t_vol.shape, t_ps
             break
     did_resample = False
