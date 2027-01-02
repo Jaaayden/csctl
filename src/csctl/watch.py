@@ -6,7 +6,7 @@ import json
 import re
 import signal
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -327,6 +327,31 @@ def _format_watch_line(title_prefix: str, infos: list[dict[str, Any]], now_str: 
         detail = _format_job_brief(focus, include_type=True)
 
     return f"[{ts}] {title_prefix} {' '.join(parts)} | {detail}"
+
+
+def _format_heartbeat_body(infos: list[dict[str, Any]], lang: str) -> str:
+    """Format periodic heartbeat notification body from the current job snapshots."""
+    active_summary = [i for i in infos if i["status"] in ("running", "launched", "started")]
+    focus = active_summary[0] if active_summary else next((i for i in infos if i["status"] != "completed"), infos[-1])
+    done_cnt = sum(1 for i in infos if i["status"] == "completed")
+    prog_str = ""
+    if focus.get("done") is not None and focus.get("total"):
+        pct = focus["done"] / focus["total"] * 100
+        prog_str = f" {focus['done']}/{focus['total']} ({pct:.1f}%)"
+    elif focus.get("done") is not None:
+        prog_str = f" iter/cnt={focus['done']}"
+    eta_str = f" | ETA {format_duration(focus.get('eta_s'))}" if focus.get("eta_s") is not None else ""
+    return t(
+        lang,
+        "watch_hb_body",
+        done=done_cnt,
+        total=len(infos),
+        job=focus["job"],
+        job_type=focus["type"],
+        status=focus["status"],
+        prog=prog_str,
+        eta=eta_str,
+    )
 
 
 def _render_status_md(project_uid: str, workspace_uid: str | None, rows: list[dict[str, Any]], note: str = "") -> str:
@@ -714,17 +739,7 @@ def run_watch(
 
                 # Optional periodic Bark heartbeat for very long jobs (0 tokens)
                 if hb_sec > 0 and (now_wall - last_hb >= hb_sec):
-                    hb_body = t(
-                        eff_lang,
-                        "watch_hb_body",
-                        done=done_cnt,
-                        total=len(infos),
-                        job=focus["job"],
-                        job_type=focus["type"],
-                        status=focus["status"],
-                        prog=prog_str,
-                        eta=eta_str,
-                    )
+                    hb_body = _format_heartbeat_body(infos, eff_lang)
                     send_notification(
                         cfg.notify,
                         t(eff_lang, "watch_hb_title", prefix=title_prefix),

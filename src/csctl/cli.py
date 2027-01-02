@@ -16,7 +16,7 @@ from csctl.client import (
     resolve_remote_python,
     ssh_run,
 )
-from csctl.config import ConfigError, init_config, load_config, mask_secret, mask_url
+from csctl.config import ConfigError, CsctlConfig, init_config, load_config, mask_secret, mask_url
 from csctl.evaluate import compare_nu, eval_abinit, format_nu_comparison
 from csctl.export import export_project, format_export_markdown
 from csctl.gpu import format_cluster_text, inspect_cluster, query_lane_gpu, query_lane_gpu_via_api

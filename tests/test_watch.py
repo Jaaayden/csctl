@@ -544,3 +544,58 @@ def test_extract_job_progress_parses_denoise_micrograph_batches() -> None:
     info = extract_job_progress(cs, "P1", job, fetch_tail=True)
     assert info["done"] == 1200
     assert info["total"] == 4000
+
+
+def test_watch_heartbeat_sends_notification(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("CSCTL_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr("csctl.watch.time.sleep", lambda _s: None)
+    clock = [0.0]
+
+    def fake_mono() -> float:
+        clock[0] += 1800.0  # +30 min per tick -> triggers 3600s heartbeat on 2nd poll
+        return clock[0]
+
+    monkeypatch.setattr("csctl.watch.time.monotonic", fake_mono)
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "csctl.watch.send_notification",
+        lambda _cfg, title, body: sent.append((title, body)) or (True, "ok"),
+    )
+
+    j = _FakeJob("J7", "homo_abinit", ["running", "running", "running", "completed"], [10, 20, 30, 40])
+    monkeypatch.setattr("csctl.watch.connect_cryosparc", lambda *a, **kw: _fake_cs(j))
+    cfg = CsctlConfig(
+        notify=NotifyConfig(provider="bark", bark_url="https://api.day.app/k/"),
+        watch=WatchConfig(poll_interval_sec=5, stall_minutes=120, heartbeat_sec=3600),
+    )
+    rc = run_watch(cfg, "P1", ["J7"], workspace_uid="W1", no_awake=True, bark_done=False, lang="en")
+    assert rc == 0
+    assert len(sent) >= 1
+    title, body = sent[0]
+    assert "P1-W1" in title
+    assert "0/1" in body
+    assert "J7 homo_abinit (running)" in body
+    assert "iter/cnt=" in body
+
+
+def test_format_heartbeat_body_with_total_and_eta() -> None:
+    from csctl.watch import _format_heartbeat_body
+
+    infos = [
+        {"job": "J1", "type": "patch_motion_correction_multi", "status": "completed"},
+        {
+            "job": "J2",
+            "type": "patch_ctf_estimation_multi",
+            "status": "running",
+            "done": 250,
+            "total": 1000,
+            "eta_s": 300.0,
+        },
+    ]
+    body_en = _format_heartbeat_body(infos, "en")
+    assert "1/2" in body_en
+    assert "J2 patch_ctf_estimation_multi (running) 250/1000 (25.0%) | ETA 5m00s" in body_en
+    body_zh = _format_heartbeat_body(infos, "zh")
+    assert "进度 1/2" in body_zh
+    assert "250/1000 (25.0%)" in body_zh
+

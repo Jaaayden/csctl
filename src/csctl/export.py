@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import io
 import math
-import os
 import re
 from collections import deque
 from datetime import datetime, timezone
@@ -15,7 +14,7 @@ from typing import Any
 from csctl.client import connect_cryosparc
 from csctl.config import CsctlConfig, mask_secret
 from csctl.evaluate import parse_fsc_txt
-from csctl.jobs import _dump, _iso, _load_job_register_specs
+from csctl.jobs import _dump, _load_job_register_specs
 from csctl.pipelines import parse_rbmc_hyperparams
 from csctl.watch import format_duration
 
